@@ -144,7 +144,7 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
     if (gActiveSpoofProfile.buildVersion.length > 0) {
         mut[@"ProductBuildVersion"] = gActiveSpoofProfile.buildVersion;
     }
-    return CFBridgingRetain(mut);
+    return (CFDictionaryRef)CFBridgingRetain(mut);
 }
 
 @class TVAboutVCClass;
