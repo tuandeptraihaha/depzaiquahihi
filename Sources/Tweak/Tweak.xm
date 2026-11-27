@@ -5,6 +5,7 @@
 #import <sys/sysctl.h>
 #import <string.h>
 #import <dlfcn.h>
+#import <objc/message.h>
 #import <substrate.h>
 #import "TVFloatingManager.h"
 #import "../Shared/TVConstants.h"
@@ -12,6 +13,7 @@
 
 static TVDeviceProfile *gActiveSpoofProfile = nil;
 static BOOL gIsSafariProcess = NO;
+static BOOL gIsPreferencesProcess = NO;
 
 static NSString *tv_spoofedUserAgentFromOriginal(NSString *origUA, NSString *sysVer, BOOL isSafari) {
     NSString *ver = sysVer.length > 0 ? sysVer : @"17.5.1";
@@ -110,6 +112,7 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
         else if ([key isEqualToString:@"UserAssignedDeviceName"] ||
                  [key isEqualToString:@"DeviceName"]) val = gActiveSpoofProfile.deviceName;
         else if ([key isEqualToString:@"UniqueDeviceID"]) val = gActiveSpoofProfile.idfv;
+        else if (gIsPreferencesProcess && [key isEqualToString:@"RegionInfo"]) val = @"";
 
         if (val.length > 0) {
             return CFBridgingRetain([val copy]);
@@ -128,6 +131,23 @@ static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRe
     }
     return orig_IORegistryEntryCreateCFProperty ? orig_IORegistryEntryCreateCFProperty(entry, key, allocator, options) : NULL;
 }
+
+static CFDictionaryRef (*orig_CFCopySystemVersionDictionary)(void);
+static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
+    CFDictionaryRef orig = orig_CFCopySystemVersionDictionary ? orig_CFCopySystemVersionDictionary() : NULL;
+    if (!orig || !gActiveSpoofProfile.spoofEnabled) return orig;
+    NSMutableDictionary *mut = [(__bridge NSDictionary *)orig mutableCopy];
+    CFRelease(orig);
+    if (gActiveSpoofProfile.systemVersion.length > 0) {
+        mut[@"ProductVersion"] = gActiveSpoofProfile.systemVersion;
+    }
+    if (gActiveSpoofProfile.buildVersion.length > 0) {
+        mut[@"ProductBuildVersion"] = gActiveSpoofProfile.buildVersion;
+    }
+    return CFBridgingRetain(mut);
+}
+
+@class TVAboutVCClass;
 
 @interface CTMobileEquipmentInfo : NSObject
 @end
@@ -251,25 +271,29 @@ static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRe
 static id tv_spoofedAboutValueForKey(NSString *key, id origVal) {
     if (!gActiveSpoofProfile.spoofEnabled || key.length == 0) return origVal;
     NSString *lower = key.lowercaseString;
-    if ([lower isEqualToString:@"productmodel"] ||
-        [lower isEqualToString:@"modelname"] ||
-        [lower isEqualToString:@"model_name"] ||
-        [lower isEqualToString:@"marketingname"]) {
+    if ([lower containsString:@"productmodel"] ||
+        [lower containsString:@"modelname"] ||
+        [lower containsString:@"model_name"] ||
+        [lower containsString:@"marketingname"]) {
         if (gActiveSpoofProfile.marketingName.length > 0) return gActiveSpoofProfile.marketingName;
-    } else if ([lower isEqualToString:@"modelnumber"] || [lower isEqualToString:@"model_number"]) {
+    } else if ([lower containsString:@"modelnumber"] || [lower containsString:@"model_number"]) {
         if (gActiveSpoofProfile.modelNumber.length > 0) return gActiveSpoofProfile.modelNumber;
-    } else if ([lower isEqualToString:@"serialnumber"] || [lower isEqualToString:@"serial_number"] || [lower isEqualToString:@"csn"]) {
+    } else if ([lower containsString:@"serial"] || [lower isEqualToString:@"csn"]) {
         if (gActiveSpoofProfile.serialNumber.length > 0) return gActiveSpoofProfile.serialNumber;
     } else if ([lower isEqualToString:@"imei"] ||
-               [lower isEqualToString:@"imei_key"] ||
+               [lower hasPrefix:@"imei_"] ||
                [lower isEqualToString:@"imei1"] ||
                [lower isEqualToString:@"imei2"]) {
         if (gActiveSpoofProfile.imei.length > 0) return gActiveSpoofProfile.imei;
-    } else if ([lower isEqualToString:@"meid"] || [lower isEqualToString:@"meid_key"]) {
+    } else if ([lower isEqualToString:@"meid"] || [lower hasPrefix:@"meid_"]) {
         if (gActiveSpoofProfile.meid.length > 0) return gActiveSpoofProfile.meid;
-    } else if ([lower isEqualToString:@"name"] || [lower isEqualToString:@"device_name"]) {
+    } else if ([lower isEqualToString:@"name"] || [lower containsString:@"device_name"]) {
         if (gActiveSpoofProfile.deviceName.length > 0) return gActiveSpoofProfile.deviceName;
-    } else if ([lower isEqualToString:@"osversion"] || [lower isEqualToString:@"os_version"] || [lower isEqualToString:@"productversion"]) {
+    } else if ([lower containsString:@"sw_version"] ||
+               [lower containsString:@"osversion"] ||
+               [lower containsString:@"os_version"] ||
+               [lower containsString:@"productversion"] ||
+               [lower containsString:@"software"]) {
         if (gActiveSpoofProfile.systemVersion.length > 0) {
             if ([origVal isKindOfClass:[NSString class]] && [((NSString *)origVal) containsString:@"("] && gActiveSpoofProfile.buildVersion.length > 0) {
                 return [NSString stringWithFormat:@"%@ (%@)", gActiveSpoofProfile.systemVersion, gActiveSpoofProfile.buildVersion];
@@ -278,6 +302,70 @@ static id tv_spoofedAboutValueForKey(NSString *key, id origVal) {
         }
     }
     return origVal;
+}
+
+static void tv_applySpoofToAboutCell(id controller, UITableViewCell *cell, NSIndexPath *indexPath) {
+    if (!cell || !gActiveSpoofProfile.spoofEnabled) return;
+
+    NSString *specId = @"";
+    if ([controller respondsToSelector:@selector(specifierAtIndexPath:)]) {
+        id (*getSpec)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+        id spec = getSpec(controller, @selector(specifierAtIndexPath:), indexPath);
+        if (spec && [spec respondsToSelector:@selector(identifier)]) {
+            specId = [[spec performSelector:@selector(identifier)] description].lowercaseString ?: @"";
+        }
+    }
+
+    NSString *title = cell.textLabel.text.lowercaseString ?: @"";
+    NSString *origDetail = cell.detailTextLabel.text;
+    NSString *replacement = nil;
+
+    if ([specId containsString:@"productmodel"] ||
+        [specId containsString:@"modelname"] ||
+        [specId containsString:@"model_name"] ||
+        [title isEqualToString:@"tên kiểu máy"] ||
+        [title isEqualToString:@"model name"]) {
+        if (gActiveSpoofProfile.marketingName.length > 0) replacement = gActiveSpoofProfile.marketingName;
+    } else if ([specId containsString:@"sw_version"] ||
+               [specId containsString:@"osversion"] ||
+               [specId containsString:@"software"] ||
+               [title containsString:@"phiên bản"] ||
+               [title isEqualToString:@"software version"] ||
+               [title isEqualToString:@"ios version"]) {
+        if (gActiveSpoofProfile.systemVersion.length > 0) {
+            if ([origDetail containsString:@"("] && gActiveSpoofProfile.buildVersion.length > 0) {
+                replacement = [NSString stringWithFormat:@"%@ (%@)", gActiveSpoofProfile.systemVersion, gActiveSpoofProfile.buildVersion];
+            } else {
+                replacement = gActiveSpoofProfile.systemVersion;
+            }
+        }
+    } else if ([specId containsString:@"modelnumber"] ||
+               [specId containsString:@"model_number"] ||
+               [title isEqualToString:@"số máy"] ||
+               [title isEqualToString:@"model number"]) {
+        if (gActiveSpoofProfile.modelNumber.length > 0) replacement = gActiveSpoofProfile.modelNumber;
+    } else if ([specId containsString:@"serial"] ||
+               [title isEqualToString:@"số sê-ri"] ||
+               [title isEqualToString:@"serial number"]) {
+        if (gActiveSpoofProfile.serialNumber.length > 0) replacement = gActiveSpoofProfile.serialNumber;
+    } else if ([specId isEqualToString:@"imei"] ||
+               [specId hasPrefix:@"imei"] ||
+               [title isEqualToString:@"imei"] ||
+               [title hasPrefix:@"imei "]) {
+        if (gActiveSpoofProfile.imei.length > 0) replacement = gActiveSpoofProfile.imei;
+    } else if ([specId isEqualToString:@"meid"] ||
+               [title isEqualToString:@"meid"]) {
+        if (gActiveSpoofProfile.meid.length > 0) replacement = gActiveSpoofProfile.meid;
+    } else if ([specId isEqualToString:@"name"] ||
+               [title isEqualToString:@"tên"] ||
+               [title isEqualToString:@"name"]) {
+        if (gActiveSpoofProfile.deviceName.length > 0) replacement = gActiveSpoofProfile.deviceName;
+    }
+
+    if (replacement.length > 0) {
+        cell.detailTextLabel.text = replacement;
+        [cell setNeedsLayout];
+    }
 }
 
 %group TVPreferencesGroup
@@ -314,6 +402,18 @@ static id tv_spoofedAboutValueForKey(NSString *key, id origVal) {
 
 %end
 
+%group TVAboutControllerGroup
+
+%hook TVAboutVCClass
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = %orig;
+    tv_applySpoofToAboutCell(self, cell, indexPath);
+    return cell;
+}
+%end
+
+%end
+
 static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
     NSData *data = [NSData dataWithContentsOfFile:path];
     if (!data) return nil;
@@ -342,6 +442,7 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
         }
 
         gIsSafariProcess = isSafari;
+        gIsPreferencesProcess = isPreferences;
 
         NSString *localPath = [NSHomeDirectory() stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
         TVDeviceProfile *profile = tv_loadProfileAtPath(localPath);
@@ -360,6 +461,21 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             dlopen("/System/Library/PrivateFrameworks/GeneralSettingsUI.framework/GeneralSettingsUI", RTLD_LAZY);
             if (NSClassFromString(@"AboutDataSource")) {
                 %init(TVPreferencesGroup);
+            }
+            Class aboutCls = NSClassFromString(@"PSGAboutController")
+                ?: NSClassFromString(@"PSUIAboutController")
+                ?: NSClassFromString(@"AboutController");
+            if (aboutCls) {
+                %init(TVAboutControllerGroup, TVAboutVCClass = aboutCls);
+            }
+        }
+
+        void *cfHandle = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_LAZY);
+        if (cfHandle) {
+            void *cfSysVer = dlsym(cfHandle, "_CFCopySystemVersionDictionary");
+            if (!cfSysVer) cfSysVer = dlsym(cfHandle, "CFCopySystemVersionDictionary");
+            if (cfSysVer) {
+                MSHookFunction(cfSysVer, (void *)hook_CFCopySystemVersionDictionary, (void **)&orig_CFCopySystemVersionDictionary);
             }
         }
 
