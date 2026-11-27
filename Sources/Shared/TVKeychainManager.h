@@ -11,18 +11,18 @@ NS_ASSUME_NONNULL_BEGIN
 + (BOOL)exportKeychainForApp:(TVAppModel *)app
             discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
                       toFile:(NSString *)plistPath
-                   itemCount:(NSInteger *)outCount
+                   itemCount:(nullable NSInteger *)outCount
                        error:(NSError **)error;
 
 + (BOOL)restoreKeychainFromFile:(NSString *)plistPath
                          forApp:(TVAppModel *)app
                discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
-                  restoredCount:(NSInteger *)outCount
+                  restoredCount:(nullable NSInteger *)outCount
                           error:(NSError **)error;
 
 + (BOOL)wipeKeychainForApp:(TVAppModel *)app
           discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
-              deletedCount:(NSInteger *)outCount
+              deletedCount:(nullable NSInteger *)outCount
                      error:(NSError **)error;
 
 @end

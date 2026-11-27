@@ -93,7 +93,7 @@
 + (BOOL)exportKeychainForApp:(TVAppModel *)app
             discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
                       toFile:(NSString *)plistPath
-                   itemCount:(NSInteger *)outCount
+                   itemCount:(nullable NSInteger *)outCount
                        error:(NSError **)error {
     NSArray<NSString *> *candidates = [self candidateAccessGroupsForApp:app discoveredGroups:discoveredGroups];
     NSSet<NSString *> *explicitSet = [NSSet setWithArray:candidates];
@@ -194,7 +194,7 @@
 
 + (BOOL)wipeKeychainForApp:(TVAppModel *)app
           discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
-              deletedCount:(NSInteger *)outCount
+              deletedCount:(nullable NSInteger *)outCount
                      error:(NSError **)error {
     NSArray<NSString *> *candidates = [self candidateAccessGroupsForApp:app discoveredGroups:discoveredGroups];
     NSSet<NSString *> *explicitSet = [NSSet setWithArray:candidates];
@@ -250,7 +250,7 @@
 + (BOOL)restoreKeychainFromFile:(NSString *)plistPath
                          forApp:(TVAppModel *)app
                discoveredGroups:(nullable NSArray<NSString *> *)discoveredGroups
-                  restoredCount:(NSInteger *)outCount
+                  restoredCount:(nullable NSInteger *)outCount
                           error:(NSError **)error {
     if (![[NSFileManager defaultManager] fileExistsAtPath:plistPath]) {
         if (outCount) *outCount = 0;

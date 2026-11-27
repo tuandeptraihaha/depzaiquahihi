@@ -1,0 +1,6 @@
+.theos/
+packages/
+dist-repo/
+__pycache__/
+*.pyc
+.DS_Store

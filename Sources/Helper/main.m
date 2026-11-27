@@ -7,8 +7,6 @@
 #import <signal.h>
 #import <unistd.h>
 #import <sqlite3.h>
-#import <mach-o/loader.h>
-#import <mach-o/fat.h>
 #import "../Shared/TVConstants.h"
 #import "../Shared/TVAppModel.h"
 
@@ -142,42 +140,29 @@ static NSString *processExecutablePath(pid_t pid) {
 }
 
 static void killProcessesMatchingPrefix(NSString *pathPrefix, NSString *exactCommFallback) {
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
-    size_t size = 0;
-    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return;
+    if (pathPrefix.length == 0 && exactCommFallback.length == 0) return;
 
-    struct kinfo_proc *procs = malloc(size);
-    if (!procs) return;
-    if (sysctl(mib, 4, procs, &size, NULL, 0) != 0) {
-        free(procs);
-        return;
-    }
-
-    size_t count = size / sizeof(struct kinfo_proc);
     pid_t selfPid = getpid();
     NSMutableArray<NSNumber *> *targets = [NSMutableArray array];
 
-    for (size_t i = 0; i < count; i++) {
-        pid_t pid = procs[i].kp_proc.p_pid;
-        if (pid <= 1 || pid == selfPid) continue;
+    // XNU PID_MAX is 99999; probe live PIDs without relying on private kinfo_proc headers
+    for (pid_t pid = 2; pid <= 99999; pid++) {
+        if (pid == selfPid) continue;
+        if (kill(pid, 0) != 0) continue;
+
+        NSString *execPath = processExecutablePath(pid);
+        if (execPath.length == 0) continue;
 
         BOOL match = NO;
-        NSString *execPath = processExecutablePath(pid);
-        if (pathPrefix.length > 0 && execPath.length > 0) {
-            if ([execPath hasPrefix:pathPrefix]) {
-                match = YES;
-            }
-        } else if (exactCommFallback.length > 0) {
-            NSString *comm = [NSString stringWithUTF8String:procs[i].kp_proc.p_comm];
-            if ([comm isEqualToString:exactCommFallback]) {
-                match = YES;
-            }
+        if (pathPrefix.length > 0 && [execPath hasPrefix:pathPrefix]) {
+            match = YES;
+        } else if (exactCommFallback.length > 0 && [execPath.lastPathComponent isEqualToString:exactCommFallback]) {
+            match = YES;
         }
         if (match) {
             [targets addObject:@(pid)];
         }
     }
-    free(procs);
 
     for (NSNumber *n in targets) {
         kill(n.intValue, SIGTERM);
@@ -194,22 +179,17 @@ static void killProcessesMatchingPrefix(NSString *pathPrefix, NSString *exactCom
 }
 
 static void refreshPreferencesDaemon(void) {
-    // Restarting mobile's cfprefsd flushes cached plist preferences on restore/wipe
-    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_ALL, 0};
-    size_t size = 0;
-    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0) return;
-    struct kinfo_proc *procs = malloc(size);
-    if (!procs) return;
-    if (sysctl(mib, 4, procs, &size, NULL, 0) == 0) {
-        size_t count = size / sizeof(struct kinfo_proc);
-        for (size_t i = 0; i < count; i++) {
-            NSString *comm = [NSString stringWithUTF8String:procs[i].kp_proc.p_comm];
-            if ([comm isEqualToString:@"cfprefsd"] && procs[i].kp_eproc.e_ucred.cr_uid == 501) {
-                kill(procs[i].kp_proc.p_pid, SIGKILL);
-            }
-        }
+    NSString *killallBin = findBinary(@[
+        @"/var/jb/usr/bin/killall",
+        @"/usr/bin/killall",
+        @"/bin/killall"
+    ]);
+    if (killallBin) {
+        NSString *errOut = nil;
+        runProcess(killallBin, @[@"-u", @"mobile", @"-9", @"cfprefsd"], &errOut);
+    } else {
+        killProcessesMatchingPrefix(nil, @"cfprefsd");
     }
-    free(procs);
 }
 
 static NSDictionary *extractEmbeddedEntitlementsFromExecutable(NSString *execPath) {
