@@ -780,7 +780,7 @@ static unsigned long long directorySizeBytes(NSString *dirPath) {
     return total;
 }
 
-static nullable TVAppModel *findAppByBundleID(NSString *bundleID) {
+static TVAppModel *findAppByBundleID(NSString *bundleID) {
     NSArray<TVAppModel *> *apps = buildScannedApps();
     for (TVAppModel *app in apps) {
         if ([app.bundleIdentifier isEqualToString:bundleID]) {
