@@ -11,11 +11,31 @@ extern char **environ;
 
 + (nullable NSString *)helperExecutablePath {
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSArray<NSString *> *candidates = @[
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+
+    // Works on Rootful (/Applications), Rootless (/var/jb/Applications), and RootHide (.jbroot-*/Applications)
+    NSString *bundlePath = [NSBundle mainBundle].bundlePath;
+    NSString *appsDir = [bundlePath stringByDeletingLastPathComponent];
+    NSString *jbRoot = [appsDir stringByDeletingLastPathComponent];
+    if (jbRoot.length > 1) {
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"]];
+    }
+
+    [candidates addObjectsFromArray:@[
         @"/var/jb/usr/libexec/tikvault-helper",
         @"/usr/libexec/tikvault-helper",
-        [[NSBundle mainBundle].bundlePath stringByAppendingPathComponent:@"tikvault-helper"]
-    ];
+        [bundlePath stringByAppendingPathComponent:@"tikvault-helper"]
+    ]];
+
+    NSArray<NSString *> *bundleItems = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
+    for (NSString *entry in bundleItems) {
+        if ([entry hasPrefix:@".jbroot-"]) {
+            NSString *rootHideHelper = [[kTVBundleContainerRoot stringByAppendingPathComponent:entry]
+                                        stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"];
+            [candidates addObject:rootHideHelper];
+        }
+    }
+
     for (NSString *path in candidates) {
         if ([fm isExecutableFileAtPath:path]) {
             return path;

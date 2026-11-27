@@ -2,7 +2,7 @@ Package: com.tikvault.app
 Name: TikVault
 Version: 1.0.0
 Architecture: iphoneos-arm
-Description: Backup & Restore dữ liệu TikTok (App Data, App Groups, Keychain) cho iOS Jailbreak (Rootless & Rootful). Hỗ trợ bản chính và các bản clone.
+Description: Backup & Restore dữ liệu TikTok (App Data, App Groups, Keychain) cho iOS Jailbreak (RootHide, Rootless & Rootful). Hỗ trợ bản chính và các bản clone.
 Maintainer: TikVault
 Author: TikVault
 Section: Utilities

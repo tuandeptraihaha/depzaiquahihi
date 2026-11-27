@@ -71,9 +71,9 @@ def write_release(out_dir: str, index_files: List[Tuple[str, bytes]]) -> None:
         "Suite: stable",
         "Version: 1.0",
         "Codename: ios",
-        "Architectures: iphoneos-arm iphoneos-arm64",
+        "Architectures: iphoneos-arm iphoneos-arm64 iphoneos-arm64e",
         "Components: main",
-        "Description: Kho cài đặt TikVault - Backup & Restore TikTok cho iOS Jailbreak (Rootless & Rootful).",
+        "Description: Kho cài đặt TikVault - Backup & Restore TikTok cho iOS Jailbreak (Rootful, Rootless & RootHide).",
         f"Date: {now_rfc}",
     ]
 
@@ -97,8 +97,9 @@ def copy_templates(template_dir: str, out_dir: str, base_url: str, deb_names: Li
     if not os.path.isdir(template_dir):
         return
     clean_base = base_url.rstrip("/") if base_url else ""
-    rootful_deb = next((n for n in deb_names if "iphoneos-arm.deb" in n), "")
-    rootless_deb = next((n for n in deb_names if "iphoneos-arm64.deb" in n), "")
+    rootful_deb = next((n for n in deb_names if n.endswith("_iphoneos-arm.deb")), "")
+    rootless_deb = next((n for n in deb_names if n.endswith("_iphoneos-arm64.deb")), "")
+    roothide_deb = next((n for n in deb_names if n.endswith("_iphoneos-arm64e.deb")), "")
 
     for root, _, files in os.walk(template_dir):
         rel_root = os.path.relpath(root, template_dir)
@@ -113,6 +114,7 @@ def copy_templates(template_dir: str, out_dir: str, base_url: str, deb_names: Li
                 text = text.replace("{{BASE_URL}}", clean_base)
                 text = text.replace("{{ROOTFUL_DEB}}", rootful_deb)
                 text = text.replace("{{ROOTLESS_DEB}}", rootless_deb)
+                text = text.replace("{{ROOTHIDE_DEB}}", roothide_deb)
                 with open(dst, "w", encoding="utf-8", newline="\n") as f:
                     f.write(text)
             else:

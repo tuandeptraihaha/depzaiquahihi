@@ -7,10 +7,34 @@
 #import <signal.h>
 #import <unistd.h>
 #import <sqlite3.h>
+#import <mach-o/dyld.h>
 #import "../Shared/TVConstants.h"
 #import "../Shared/TVAppModel.h"
 
 extern char **environ;
+
+static NSString *detectJBRootPrefix(void) {
+    char execBuf[PATH_MAX];
+    uint32_t size = sizeof(execBuf);
+    if (_NSGetExecutablePath(execBuf, &size) == 0) {
+        NSString *execPath = [[NSString stringWithUTF8String:execBuf] stringByResolvingSymlinksInPath];
+        NSRange range = [execPath rangeOfString:@"/usr/libexec/"];
+        if (range.location != NSNotFound) {
+            return [execPath substringToIndex:range.location];
+        }
+    }
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if ([fm fileExistsAtPath:@"/var/jb/usr/bin/tar"]) {
+        return @"/var/jb";
+    }
+    NSArray<NSString *> *bundleItems = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
+    for (NSString *entry in bundleItems) {
+        if ([entry hasPrefix:@".jbroot-"]) {
+            return [kTVBundleContainerRoot stringByAppendingPathComponent:entry];
+        }
+    }
+    return @"";
+}
 
 static void printJSON(id obj) {
     NSError *err = nil;
@@ -34,12 +58,19 @@ static NSString *findBinary(NSArray<NSString *> *candidates) {
 }
 
 static NSString *findTarBinary(void) {
-    return findBinary(@[
+    NSString *jbRoot = detectJBRootPrefix();
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    if (jbRoot.length > 0) {
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"usr/bin/tar"]];
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"bin/tar"]];
+    }
+    [candidates addObjectsFromArray:@[
         @"/var/jb/usr/bin/tar",
         @"/var/jb/bin/tar",
         @"/usr/bin/tar",
         @"/bin/tar"
-    ]);
+    ]];
+    return findBinary(candidates);
 }
 
 static int runProcess(NSString *execPath, NSArray<NSString *> *args, NSString **stdErrOut) {
@@ -179,11 +210,18 @@ static void killProcessesMatchingPrefix(NSString *pathPrefix, NSString *exactCom
 }
 
 static void refreshPreferencesDaemon(void) {
-    NSString *killallBin = findBinary(@[
+    NSString *jbRoot = detectJBRootPrefix();
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    if (jbRoot.length > 0) {
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"usr/bin/killall"]];
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"bin/killall"]];
+    }
+    [candidates addObjectsFromArray:@[
         @"/var/jb/usr/bin/killall",
         @"/usr/bin/killall",
         @"/bin/killall"
-    ]);
+    ]];
+    NSString *killallBin = findBinary(candidates);
     if (killallBin) {
         NSString *errOut = nil;
         runProcess(killallBin, @[@"-u", @"mobile", @"-9", @"cfprefsd"], &errOut);
@@ -261,6 +299,7 @@ static int cmdScan(void) {
     NSArray<NSString *> *bundleUUIDs = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
 
     for (NSString *bUUID in bundleUUIDs) {
+        if ([bUUID hasPrefix:@"."]) continue;
         NSString *containerDir = [kTVBundleContainerRoot stringByAppendingPathComponent:bUUID];
         NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:containerDir error:nil];
         NSString *appBundleDir = nil;

@@ -92,11 +92,17 @@ def verify_repo_generator() -> None:
         for name, arch in [
             ("com.tikvault.app_1.0.0_iphoneos-arm.deb", "iphoneos-arm"),
             ("com.tikvault.app_1.0.0_iphoneos-arm64.deb", "iphoneos-arm64"),
+            ("com.tikvault.app_1.0.0_iphoneos-arm64e.deb", "iphoneos-arm64e"),
         ]:
             open(os.path.join(debs, name), "wb").write(b"!<arch>\nmockdeb-" + arch.encode())
 
         def fake_ctrl(deb_path: str) -> str:
-            arch = "iphoneos-arm64" if "arm64" in deb_path else "iphoneos-arm"
+            if "arm64e" in deb_path:
+                arch = "iphoneos-arm64e"
+            elif "arm64" in deb_path:
+                arch = "iphoneos-arm64"
+            else:
+                arch = "iphoneos-arm"
             return (
                 "Package: com.tikvault.app\n"
                 "Name: TikVault\n"
@@ -119,6 +125,7 @@ def verify_repo_generator() -> None:
         packages = open(os.path.join(out, "Packages"), "r", encoding="utf-8").read()
         assert "Architecture: iphoneos-arm" in packages
         assert "Architecture: iphoneos-arm64" in packages
+        assert "Architecture: iphoneos-arm64e" in packages
         assert "SileoDepiction: https://example.github.io/tikvault/depictions/com.tikvault.app.json" in packages
 
         gz_packages = gzip.decompress(open(os.path.join(out, "Packages.gz"), "rb").read()).decode("utf-8")
@@ -126,11 +133,13 @@ def verify_repo_generator() -> None:
 
         release = open(os.path.join(out, "Release"), "r", encoding="utf-8").read()
         assert "Origin: TikVault Repo" in release
+        assert "iphoneos-arm64e" in release
         assert "SHA256:" in release
 
         html = open(os.path.join(out, "index.html"), "r", encoding="utf-8").read()
         assert "sileo://source/https://example.github.io/tikvault" in html
         assert "com.tikvault.app_1.0.0_iphoneos-arm64.deb" in html
+        assert "com.tikvault.app_1.0.0_iphoneos-arm64e.deb" in html
     print("[OK] Sileo repo generator verified")
 
 

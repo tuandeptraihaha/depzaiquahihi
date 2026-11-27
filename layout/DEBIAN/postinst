@@ -1,7 +1,11 @@
 #!/bin/sh
 set -e
 
-for prefix in "" "/var/jb"; do
+for prefix in "" "/var/jb" /var/containers/Bundle/Application/.jbroot-*; do
+    if [ -n "$prefix" ] && [ ! -d "$prefix" ]; then
+        continue
+    fi
+
     HELPER="${prefix}/usr/libexec/tikvault-helper"
     if [ -f "$HELPER" ]; then
         chown 0:0 "$HELPER"
@@ -10,10 +14,10 @@ for prefix in "" "/var/jb"; do
 
     APP="${prefix}/Applications/TikVault.app"
     if [ -d "$APP" ]; then
-        if command -v uicache >/dev/null 2>&1; then
-            uicache -p "$APP" >/dev/null 2>&1 || true
-        elif [ -x "${prefix}/usr/bin/uicache" ]; then
+        if [ -x "${prefix}/usr/bin/uicache" ]; then
             "${prefix}/usr/bin/uicache" -p "$APP" >/dev/null 2>&1 || true
+        elif command -v uicache >/dev/null 2>&1; then
+            uicache -p "$APP" >/dev/null 2>&1 || true
         fi
     fi
 done

@@ -1,6 +1,6 @@
 # TikVault — Backup & Restore TikTok cho iOS Jailbreak
 
-Ứng dụng iOS (`TikVault.app`) cài đặt qua **Sileo / Zebra / Cydia**, hỗ trợ cả **Rootless** (Dopamine, palera1n — iOS 15–16+) và **Rootful** (unc0ver, checkra1n — iOS 12–14).
+Ứng dụng iOS (`TikVault.app`) cài đặt qua **Sileo / Zebra / Cydia**, hỗ trợ cả **RootHide** (`iphoneos-arm64e`), **Rootless** (Dopamine, palera1n — `iphoneos-arm64`) và **Rootful** (unc0ver, checkra1n — `iphoneos-arm`).
 
 ## Tính năng
 - **Tự động quét** app TikTok chính (`com.zhiliaoapp.musically`, `com.ss.iphone.ugc.Aweme`) và các bản **TikTok Clone** (kèm chế độ *"Hiện tất cả app"* nếu bản clone đổi Bundle ID khác).
