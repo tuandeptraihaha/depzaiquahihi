@@ -864,7 +864,6 @@ extern char **environ;
 
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[self.editingProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
-    NSString *bundleID = self.selectedApp.bundleIdentifier;
 
     [self setBusy:YES text:@"Đang đổi thiết bị & xóa trắng TikTok + Safari..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
