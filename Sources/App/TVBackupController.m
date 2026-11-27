@@ -133,9 +133,14 @@ extern char **environ;
 
     if (error) {
         NSString *errText = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
+        NSString *diag = errText.length > 0
+            ? errText
+            : (WIFSIGNALED(status)
+                ? [NSString stringWithFormat:@"Helper bị tín hiệu %d", WTERMSIG(status)]
+                : [NSString stringWithFormat:@"Helper không trả về JSON (rc=%d)", WEXITSTATUS(status)]);
         *error = [NSError errorWithDomain:@"TikVault"
                                      code:-1
-                                 userInfo:@{NSLocalizedDescriptionKey: errText.length > 0 ? errText : @"Helper không trả về kết quả hợp lệ."}];
+                                 userInfo:@{NSLocalizedDescriptionKey: diag}];
     }
     return nil;
 }

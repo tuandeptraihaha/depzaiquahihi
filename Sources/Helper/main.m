@@ -233,11 +233,20 @@ static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSStri
 
     char buf[32768];
     int nRead = 0;
-    while ((nRead = gzread(gz, buf, sizeof(buf))) > 0) {
+    BOOL pipeBroken = NO;
+    while (!pipeBroken && (nRead = gzread(gz, buf, sizeof(buf))) > 0) {
         ssize_t written = 0;
         while (written < nRead) {
             ssize_t w = write(inPipe[1], buf + written, (size_t)(nRead - written));
-            if (w <= 0) break;
+            if (w < 0) {
+                if (errno == EINTR) continue;
+                pipeBroken = YES;
+                break;
+            }
+            if (w == 0) {
+                pipeBroken = YES;
+                break;
+            }
             written += w;
         }
     }
@@ -1556,6 +1565,7 @@ static int cmdQuickWipe(int argc, const char *argv[]) {
 
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
+        signal(SIGPIPE, SIG_IGN);
         setuid(0);
         setgid(0);
 

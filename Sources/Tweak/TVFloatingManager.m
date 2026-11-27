@@ -163,7 +163,10 @@ extern char **environ;
         id json = [NSJSONSerialization JSONObjectWithData:outData options:0 error:nil];
         if ([json isKindOfClass:[NSDictionary class]]) return json;
     }
-    return @{@"ok": @NO, @"error": @"Helper không trả về JSON"};
+    NSString *diag = WIFSIGNALED(st)
+        ? [NSString stringWithFormat:@"Helper bị tín hiệu %d", WTERMSIG(st)]
+        : [NSString stringWithFormat:@"Helper lỗi (rc=%d, len=%lu)", WEXITSTATUS(st), (unsigned long)outData.length];
+    return @{@"ok": @NO, @"error": diag};
 }
 
 - (void)launchBundleID:(NSString *)bundleID {
