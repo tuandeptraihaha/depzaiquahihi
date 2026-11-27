@@ -11,7 +11,7 @@
 }
 
 - (NSDictionary *)toDictionary {
-    return @{
+    NSMutableDictionary *dict = [@{
         @"formatVersion": @1,
         @"backupID": self.backupID ?: @"",
         @"profileName": self.profileName ?: @"",
@@ -25,7 +25,11 @@
         @"appGroupCount": @(self.appGroupCount),
         @"keychainItemCount": @(self.keychainItemCount),
         @"appGroupIdentifiers": self.appGroupIdentifiers ?: @[]
-    };
+    } mutableCopy];
+    if (self.deviceProfile) {
+        dict[@"deviceProfile"] = [self.deviceProfile toDictionary];
+    }
+    return dict;
 }
 
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict directoryPath:(NSString *)dirPath {
@@ -49,6 +53,9 @@
     model.keychainItemCount = [dict[@"keychainItemCount"] integerValue];
     if ([dict[@"appGroupIdentifiers"] isKindOfClass:[NSArray class]]) {
         model.appGroupIdentifiers = dict[@"appGroupIdentifiers"];
+    }
+    if ([dict[@"deviceProfile"] isKindOfClass:[NSDictionary class]]) {
+        model.deviceProfile = [TVDeviceProfile fromDictionary:dict[@"deviceProfile"]];
     }
     model.directoryPath = dirPath;
     return model;

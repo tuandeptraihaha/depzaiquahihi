@@ -19,10 +19,12 @@ TikVault_FILES = \
 	Sources/App/AppDelegate.m \
 	Sources/App/TVMainViewController.m \
 	Sources/App/TVAppPickerViewController.m \
+	Sources/App/TVDeviceEditorViewController.m \
 	Sources/App/TVAppScanner.m \
 	Sources/App/TVBackupController.m \
 	Sources/Shared/TVAppModel.m \
 	Sources/Shared/TVBackupModel.m \
+	Sources/Shared/TVDeviceProfile.m \
 	Sources/Shared/TVKeychainManager.m
 
 TikVault_CFLAGS = -fobjc-arc -ISources/Shared -Wno-deprecated-declarations
@@ -30,7 +32,7 @@ TikVault_FRAMEWORKS = UIKit Foundation Security
 TikVault_CODESIGN_FLAGS = -SEntitlements.plist
 TikVault_RESOURCE_DIRS = Resources
 
-SUBPROJECTS += Sources/Helper
+SUBPROJECTS += Sources/Helper Sources/Tweak
 
 include $(THEOS_MAKE_PATH)/application.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk

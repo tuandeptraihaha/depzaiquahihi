@@ -10,6 +10,9 @@
 #import <mach-o/dyld.h>
 #import "../Shared/TVConstants.h"
 #import "../Shared/TVAppModel.h"
+#import "../Shared/TVBackupModel.h"
+#import "../Shared/TVDeviceProfile.h"
+#import "../Shared/TVKeychainManager.h"
 
 extern char **environ;
 
@@ -290,12 +293,12 @@ static BOOL looksLikeTikTokApp(NSString *bundleID, NSString *displayName, NSStri
     return NO;
 }
 
-static int cmdScan(void) {
+static NSArray<TVAppModel *> *buildScannedApps(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
     NSDictionary<NSString *, NSDictionary *> *groupMap = scanMCMContainers(kTVAppGroupContainerRoot);
 
-    NSMutableArray<NSDictionary *> *apps = [NSMutableArray array];
+    NSMutableArray<TVAppModel *> *apps = [NSMutableArray array];
     NSArray<NSString *> *bundleUUIDs = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
 
     for (NSString *bUUID in bundleUUIDs) {
@@ -353,7 +356,6 @@ static int cmdScan(void) {
                 }
             }
         }
-        // Fallback match by bundleID naming convention for cloned/tweaked apps
         NSString *expectedPrefix = [NSString stringWithFormat:@"group.%@", bundleID];
         [groupMap enumerateKeysAndObjectsUsingBlock:^(NSString *gid, NSDictionary *obj, BOOL *stop) {
             if ([gid isEqualToString:expectedPrefix] || [gid hasPrefix:[expectedPrefix stringByAppendingString:@"."]]) {
@@ -373,24 +375,23 @@ static int cmdScan(void) {
             }
         }
         model.appGroups = matchedGroups;
-        [apps addObject:[model toDictionary]];
+        [apps addObject:model];
     }
+    return apps;
+}
 
+static int cmdScan(void) {
+    NSArray<TVAppModel *> *models = buildScannedApps();
+    NSMutableArray<NSDictionary *> *apps = [NSMutableArray arrayWithCapacity:models.count];
+    for (TVAppModel *m in models) {
+        [apps addObject:[m toDictionary]];
+    }
     printJSON(@{@"ok": @YES, @"apps": apps});
     return 0;
 }
 
-static int cmdKeychainGroups(int argc, const char *argv[]) {
-    if (argc < 3) {
-        printJSON(@{@"ok": @NO, @"error": @"Missing bundleID"});
-        return 1;
-    }
-    NSString *bundleID = [NSString stringWithUTF8String:argv[2]].lowercaseString;
-    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
-    for (int i = 3; i < argc; i++) {
-        [extraTerms addObject:[NSString stringWithUTF8String:argv[i]].lowercaseString];
-    }
-
+static NSArray<NSString *> *queryKeychainGroups(NSString *bundleID, NSArray<NSString *> *extraTerms) {
+    NSString *lowerBundle = bundleID.lowercaseString;
     NSMutableOrderedSet<NSString *> *matched = [NSMutableOrderedSet orderedSet];
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(kTVKeychainDBPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
@@ -404,10 +405,11 @@ static int cmdKeychainGroups(int argc, const char *argv[]) {
                     if (!txt) continue;
                     NSString *agrp = [NSString stringWithUTF8String:(const char *)txt];
                     NSString *lower = agrp.lowercaseString;
-                    BOOL hit = [lower containsString:bundleID];
+                    BOOL hit = [lower containsString:lowerBundle];
                     if (!hit) {
                         for (NSString *term in extraTerms) {
-                            if (term.length > 0 && [lower containsString:term]) {
+                            NSString *lt = term.lowercaseString;
+                            if (lt.length > 0 && [lower containsString:lt]) {
                                 hit = YES;
                                 break;
                             }
@@ -422,8 +424,20 @@ static int cmdKeychainGroups(int argc, const char *argv[]) {
         }
         sqlite3_close(db);
     }
+    return matched.array;
+}
 
-    printJSON(@{@"ok": @YES, @"groups": matched.array});
+static int cmdKeychainGroups(int argc, const char *argv[]) {
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Missing bundleID"});
+        return 1;
+    }
+    NSString *bundleID = [NSString stringWithUTF8String:argv[2]];
+    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
+    for (int i = 3; i < argc; i++) {
+        [extraTerms addObject:[NSString stringWithUTF8String:argv[i]]];
+    }
+    printJSON(@{@"ok": @YES, @"groups": queryKeychainGroups(bundleID, extraTerms)});
     return 0;
 }
 
@@ -752,6 +766,390 @@ static int cmdUnpack(int argc, const char *argv[]) {
     return 0;
 }
 
+static unsigned long long directorySizeBytes(NSString *dirPath) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDirectoryEnumerator *en = [fm enumeratorAtPath:dirPath];
+    unsigned long long total = 0;
+    NSString *f;
+    while ((f = [en nextObject])) {
+        NSDictionary *attrs = [en fileAttributes];
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeRegular]) {
+            total += [attrs fileSize];
+        }
+    }
+    return total;
+}
+
+static nullable TVAppModel *findAppByBundleID(NSString *bundleID) {
+    NSArray<TVAppModel *> *apps = buildScannedApps();
+    for (TVAppModel *app in apps) {
+        if ([app.bundleIdentifier isEqualToString:bundleID]) {
+            return app;
+        }
+    }
+    return nil;
+}
+
+static int cmdGetDevice(int argc, const char *argv[]) {
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Missing dataPath"});
+        return 1;
+    }
+    NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
+    NSString *profilePath = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+    NSData *data = [NSData dataWithContentsOfFile:profilePath];
+    if (!data) {
+        printJSON(@{@"ok": @YES, @"profile": [NSNull null]});
+        return 0;
+    }
+    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if ([json isKindOfClass:[NSDictionary class]]) {
+        printJSON(@{@"ok": @YES, @"profile": json});
+    } else {
+        printJSON(@{@"ok": @YES, @"profile": [NSNull null]});
+    }
+    return 0;
+}
+
+static int cmdSetDevice(int argc, const char *argv[]) {
+    // Args: set-device <dataPath> <bundlePath> <base64Json>
+    if (argc < 5) {
+        printJSON(@{@"ok": @NO, @"error": @"Usage: set-device <dataPath> <bundlePath> <base64Json>"});
+        return 1;
+    }
+    NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
+    NSString *bundlePath = [NSString stringWithUTF8String:argv[3]];
+    NSString *b64 = [NSString stringWithUTF8String:argv[4]];
+
+    NSData *rawJson = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    if (!rawJson) {
+        printJSON(@{@"ok": @NO, @"error": @"Invalid base64 device profile"});
+        return 1;
+    }
+
+    NSString *prefsDir = [dataPath stringByAppendingPathComponent:@"Library/Preferences"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *dest = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+    NSError *err = nil;
+    if (![rawJson writeToFile:dest options:NSDataWritingAtomic error:&err]) {
+        printJSON(@{@"ok": @NO, @"error": err.localizedDescription ?: @"Cannot write device profile"});
+        return 1;
+    }
+    lchown(prefsDir.fileSystemRepresentation, 501, 501);
+    lchown(dest.fileSystemRepresentation, 501, 501);
+    chmod(dest.fileSystemRepresentation, 0644);
+
+    if (bundlePath.length > 0) {
+        killProcessesMatchingPrefix(bundlePath, nil);
+    }
+    printJSON(@{@"ok": @YES});
+    return 0;
+}
+
+static int cmdClearDevice(int argc, const char *argv[]) {
+    if (argc < 4) {
+        printJSON(@{@"ok": @NO, @"error": @"Usage: clear-device <dataPath> <bundlePath>"});
+        return 1;
+    }
+    NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
+    NSString *bundlePath = [NSString stringWithUTF8String:argv[3]];
+    NSString *dest = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+    [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+    if (bundlePath.length > 0) {
+        killProcessesMatchingPrefix(bundlePath, nil);
+    }
+    printJSON(@{@"ok": @YES});
+    return 0;
+}
+
+static int cmdListBackups(int argc, const char *argv[]) {
+    NSString *filterBundle = (argc >= 3) ? [NSString stringWithUTF8String:argv[2]] : @"";
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<TVBackupModel *> *list = [NSMutableArray array];
+
+    if ([fm fileExistsAtPath:kTVBackupsRootDir]) {
+        NSArray<NSString *> *dirs = [fm contentsOfDirectoryAtPath:kTVBackupsRootDir error:nil];
+        for (NSString *dirName in dirs) {
+            if ([dirName hasPrefix:@"."]) continue;
+            NSString *fullDir = [kTVBackupsRootDir stringByAppendingPathComponent:dirName];
+            NSData *data = [NSData dataWithContentsOfFile:[fullDir stringByAppendingPathComponent:kTVBackupManifestFile]];
+            if (!data) continue;
+            NSDictionary *json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            TVBackupModel *m = [TVBackupModel fromDictionary:json directoryPath:fullDir];
+            if (!m) continue;
+            if (filterBundle.length == 0 || [m.bundleIdentifier isEqualToString:filterBundle]) {
+                if (m.sizeBytes == 0) m.sizeBytes = directorySizeBytes(fullDir);
+                [list addObject:m];
+            }
+        }
+    }
+
+    [list sortUsingComparator:^NSComparisonResult(TVBackupModel *a, TVBackupModel *b) {
+        if (a.createdTimestamp > b.createdTimestamp) return NSOrderedAscending;
+        if (a.createdTimestamp < b.createdTimestamp) return NSOrderedDescending;
+        return [a.profileName localizedCaseInsensitiveCompare:b.profileName];
+    }];
+
+    NSMutableArray<NSDictionary *> *dicts = [NSMutableArray arrayWithCapacity:list.count];
+    for (TVBackupModel *m in list) {
+        [dicts addObject:[m toDictionary]];
+    }
+    printJSON(@{@"ok": @YES, @"backups": dicts});
+    return 0;
+}
+
+static int cmdQuickBackup(int argc, const char *argv[]) {
+    // Args: quick-backup <bundleID> <profileName> <includeCaches:0|1>
+    if (argc < 5) {
+        printJSON(@{@"ok": @NO, @"error": @"Usage: quick-backup <bundleID> <profileName> <includeCaches>"});
+        return 1;
+    }
+    NSString *bundleID = [NSString stringWithUTF8String:argv[2]];
+    NSString *profileName = [[NSString stringWithUTF8String:argv[3]] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    if (profileName.length == 0) profileName = @"TikTok Profile";
+    BOOL includeCaches = atoi(argv[4]) != 0;
+
+    TVAppModel *app = findAppByBundleID(bundleID);
+    if (!app || app.dataContainerPath.length == 0) {
+        printJSON(@{@"ok": @NO, @"error": @"Không tìm thấy app hoặc app chưa mở lần đầu."});
+        return 1;
+    }
+
+    NSString *tarBin = findTarBinary();
+    if (!tarBin) {
+        printJSON(@{@"ok": @NO, @"error": @"tar binary not found"});
+        return 1;
+    }
+
+    killProcessesMatchingPrefix(app.bundlePath, nil);
+
+    NSString *backupID = [[NSUUID UUID] UUIDString];
+    NSString *outDir = [kTVBackupsRootDir stringByAppendingPathComponent:backupID];
+    NSString *groupsOutDir = [outDir stringByAppendingPathComponent:kTVBackupAppGroupsDir];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:groupsOutDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    // 1) Archive App Data
+    NSString *dataArchive = [outDir stringByAppendingPathComponent:kTVBackupDataArchive];
+    NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
+                                           @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
+                                           @"--exclude=./tmp",
+                                           nil];
+    if (!includeCaches) [tarArgs addObject:@"--exclude=./Library/Caches"];
+    [tarArgs addObjectsFromArray:@[@"-czpf", dataArchive, @"-C", app.dataContainerPath, @"."]];
+    NSString *tarErr = nil;
+    int rc = runProcess(tarBin, tarArgs, &tarErr);
+    if (rc != 0) {
+        printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Backup data lỗi (%d): %@", rc, tarErr ?: @""]});
+        return 1;
+    }
+
+    // 2) Archive App Groups
+    NSMutableArray<NSString *> *groupIDs = [NSMutableArray array];
+    for (TVAppGroupInfo *g in app.appGroups) {
+        if (g.groupIdentifier.length == 0 || g.containerPath.length == 0 || ![fm fileExistsAtPath:g.containerPath]) continue;
+        NSString *gArchive = [groupsOutDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(g.groupIdentifier)]];
+        NSMutableArray<NSString *> *gArgs = [NSMutableArray arrayWithObjects:
+                                             @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
+                                             @"--exclude=./tmp",
+                                             nil];
+        if (!includeCaches) [gArgs addObject:@"--exclude=./Library/Caches"];
+        [gArgs addObjectsFromArray:@[@"-czpf", gArchive, @"-C", g.containerPath, @"."]];
+        if (runProcess(tarBin, gArgs, nil) == 0) {
+            [groupIDs addObject:g.groupIdentifier];
+        }
+    }
+
+    // 3) Snapshot Device Profile attached to this app
+    TVDeviceProfile *devProfile = nil;
+    NSString *devSrc = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+    NSData *devData = [NSData dataWithContentsOfFile:devSrc];
+    if (devData) {
+        NSDictionary *devDict = [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil];
+        devProfile = [TVDeviceProfile fromDictionary:devDict];
+        [devData writeToFile:[outDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile] atomically:YES];
+    }
+
+    // 4) Discover keychain groups as root, then drop to mobile (501) to export keychain
+    NSMutableArray<NSString *> *extraTerms = [NSMutableArray arrayWithArray:groupIDs];
+    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
+    chownRecursive(kTVBackupsRootDir, 501, 501);
+
+    setgid(501);
+    setuid(501);
+
+    NSInteger kcCount = 0;
+    [TVKeychainManager exportKeychainForApp:app
+                           discoveredGroups:discoveredGroups
+                                     toFile:[outDir stringByAppendingPathComponent:kTVBackupKeychainFile]
+                                  itemCount:&kcCount
+                                      error:nil];
+
+    NSDate *now = [NSDate date];
+    NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
+    TVBackupModel *model = [[TVBackupModel alloc] init];
+    model.backupID = backupID;
+    model.profileName = profileName;
+    model.bundleIdentifier = app.bundleIdentifier;
+    model.appName = app.displayName;
+    model.appVersion = app.version;
+    model.createdAtISO = [iso stringFromDate:now];
+    model.createdTimestamp = [now timeIntervalSince1970];
+    model.includeCaches = includeCaches;
+    model.appGroupCount = groupIDs.count;
+    model.keychainItemCount = kcCount;
+    model.appGroupIdentifiers = groupIDs;
+    model.deviceProfile = devProfile;
+    model.directoryPath = outDir;
+    model.sizeBytes = directorySizeBytes(outDir);
+
+    NSData *mData = [NSJSONSerialization dataWithJSONObject:[model toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+    [mData writeToFile:[outDir stringByAppendingPathComponent:kTVBackupManifestFile] atomically:YES];
+
+    printJSON(@{@"ok": @YES, @"backup": [model toDictionary]});
+    return 0;
+}
+
+static int cmdQuickRestore(int argc, const char *argv[]) {
+    // Args: quick-restore <backupID> [targetBundleID]
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Usage: quick-restore <backupID> [targetBundleID]"});
+        return 1;
+    }
+    NSString *backupID = [NSString stringWithUTF8String:argv[2]];
+    NSString *backupDir = [kTVBackupsRootDir stringByAppendingPathComponent:backupID];
+    NSData *mData = [NSData dataWithContentsOfFile:[backupDir stringByAppendingPathComponent:kTVBackupManifestFile]];
+    if (!mData) {
+        printJSON(@{@"ok": @NO, @"error": @"Không tìm thấy manifest bản backup."});
+        return 1;
+    }
+    NSDictionary *mJson = [NSJSONSerialization JSONObjectWithData:mData options:0 error:nil];
+    TVBackupModel *backup = [TVBackupModel fromDictionary:mJson directoryPath:backupDir];
+    if (!backup) {
+        printJSON(@{@"ok": @NO, @"error": @"Dữ liệu backup không hợp lệ."});
+        return 1;
+    }
+
+    NSString *targetBundleID = (argc >= 4 && strlen(argv[3]) > 0)
+        ? [NSString stringWithUTF8String:argv[3]]
+        : backup.bundleIdentifier;
+
+    TVAppModel *app = findAppByBundleID(targetBundleID);
+    if (!app || app.dataContainerPath.length == 0) {
+        printJSON(@{@"ok": @NO, @"error": @"Không tìm thấy app đích hoặc app chưa mở lần đầu."});
+        return 1;
+    }
+
+    NSString *tarBin = findTarBinary();
+    if (!tarBin) {
+        printJSON(@{@"ok": @NO, @"error": @"tar binary not found"});
+        return 1;
+    }
+
+    killProcessesMatchingPrefix(app.bundlePath, nil);
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *dataArchive = [backupDir stringByAppendingPathComponent:kTVBackupDataArchive];
+    if ([fm fileExistsAtPath:dataArchive]) {
+        wipeContainerPreservingMetadata(app.dataContainerPath, nil);
+        NSString *tarErr = nil;
+        int rc = runProcess(tarBin, @[@"-xzpf", dataArchive, @"-C", app.dataContainerPath], &tarErr);
+        if (rc != 0) {
+            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Restore data lỗi (%d): %@", rc, tarErr ?: @""]});
+            return 1;
+        }
+        ensureDefaultContainerDirs(app.dataContainerPath);
+        chownRecursive(app.dataContainerPath, 501, 501);
+    }
+
+    NSString *groupsDir = [backupDir stringByAppendingPathComponent:kTVBackupAppGroupsDir];
+    for (TVAppGroupInfo *g in app.appGroups) {
+        NSString *gArchive = [groupsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(g.groupIdentifier)]];
+        if (![fm fileExistsAtPath:gArchive]) continue;
+        wipeContainerPreservingMetadata(g.containerPath, nil);
+        if (runProcess(tarBin, @[@"-xzpf", gArchive, @"-C", g.containerPath], nil) == 0) {
+            chownRecursive(g.containerPath, 501, 501);
+        }
+    }
+
+    // Restore device profile associated with this backup (or clear if backup was from unspoofed device)
+    NSString *targetDevPath = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+    NSString *bakDevPath = [backupDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile];
+    if ([fm fileExistsAtPath:bakDevPath]) {
+        NSData *devData = [NSData dataWithContentsOfFile:bakDevPath];
+        [devData writeToFile:targetDevPath atomically:YES];
+        lchown(targetDevPath.fileSystemRepresentation, 501, 501);
+    } else if (backup.deviceProfile) {
+        NSData *devData = [NSJSONSerialization dataWithJSONObject:[backup.deviceProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+        [devData writeToFile:targetDevPath atomically:YES];
+        lchown(targetDevPath.fileSystemRepresentation, 501, 501);
+    } else {
+        [fm removeItemAtPath:targetDevPath error:nil];
+    }
+
+    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
+    for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
+    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
+
+    refreshPreferencesDaemon();
+
+    setgid(501);
+    setuid(501);
+
+    NSInteger restoredKC = 0;
+    [TVKeychainManager restoreKeychainFromFile:[backupDir stringByAppendingPathComponent:kTVBackupKeychainFile]
+                                        forApp:app
+                              discoveredGroups:discoveredGroups
+                                 restoredCount:&restoredKC
+                                         error:nil];
+
+    printJSON(@{
+        @"ok": @YES,
+        @"bundleIdentifier": app.bundleIdentifier,
+        @"restoredKeychain": @(restoredKC),
+        @"restoredDevice": @(backup.deviceProfile != nil)
+    });
+    return 0;
+}
+
+static int cmdQuickWipe(int argc, const char *argv[]) {
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Missing bundleID"});
+        return 1;
+    }
+    NSString *bundleID = [NSString stringWithUTF8String:argv[2]];
+    TVAppModel *app = findAppByBundleID(bundleID);
+    if (!app || app.dataContainerPath.length == 0) {
+        printJSON(@{@"ok": @NO, @"error": @"Không tìm thấy app hoặc app chưa mở lần đầu."});
+        return 1;
+    }
+
+    killProcessesMatchingPrefix(app.bundlePath, nil);
+    wipeContainerPreservingMetadata(app.dataContainerPath, nil);
+    ensureDefaultContainerDirs(app.dataContainerPath);
+    chownRecursive(app.dataContainerPath, 501, 501);
+
+    for (TVAppGroupInfo *g in app.appGroups) {
+        if (g.containerPath.length > 0) {
+            wipeContainerPreservingMetadata(g.containerPath, nil);
+            chownRecursive(g.containerPath, 501, 501);
+        }
+    }
+
+    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
+    for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
+    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
+
+    refreshPreferencesDaemon();
+
+    setgid(501);
+    setuid(501);
+
+    [TVKeychainManager wipeKeychainForApp:app discoveredGroups:discoveredGroups deletedCount:NULL error:nil];
+    printJSON(@{@"ok": @YES});
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         setuid(0);
@@ -781,6 +1179,20 @@ int main(int argc, const char *argv[]) {
             return cmdPack(argc, argv);
         } else if ([cmd isEqualToString:@"unpack"]) {
             return cmdUnpack(argc, argv);
+        } else if ([cmd isEqualToString:@"get-device"]) {
+            return cmdGetDevice(argc, argv);
+        } else if ([cmd isEqualToString:@"set-device"]) {
+            return cmdSetDevice(argc, argv);
+        } else if ([cmd isEqualToString:@"clear-device"]) {
+            return cmdClearDevice(argc, argv);
+        } else if ([cmd isEqualToString:@"list-backups"]) {
+            return cmdListBackups(argc, argv);
+        } else if ([cmd isEqualToString:@"quick-backup"]) {
+            return cmdQuickBackup(argc, argv);
+        } else if ([cmd isEqualToString:@"quick-restore"]) {
+            return cmdQuickRestore(argc, argv);
+        } else if ([cmd isEqualToString:@"quick-wipe"]) {
+            return cmdQuickWipe(argc, argv);
         } else {
             printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
             return 1;

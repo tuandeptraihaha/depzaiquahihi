@@ -1,0 +1,970 @@
+#import "TVFloatingManager.h"
+#import "../Shared/TVConstants.h"
+#import "../Shared/TVAppModel.h"
+#import "../Shared/TVBackupModel.h"
+#import "../Shared/TVDeviceProfile.h"
+#import <spawn.h>
+#import <sys/wait.h>
+#import <unistd.h>
+#import <objc/message.h>
+
+extern char **environ;
+
+@interface TVPassthroughWindow : UIWindow
+@property (nonatomic, weak) UIView *floatingPill;
+@property (nonatomic, weak) UIView *menuOverlay;
+@end
+
+@implementation TVPassthroughWindow
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    UIView *hit = [super hitTest:point withEvent:event];
+    if (self.menuOverlay && !self.menuOverlay.hidden) {
+        return hit;
+    }
+    if (hit == self || hit == self.rootViewController.view) {
+        return nil;
+    }
+    return hit;
+}
+@end
+
+@interface TVFloatingManager () <UITableViewDataSource, UITableViewDelegate, UITextFieldDelegate>
+
+@property (nonatomic, strong, nullable) TVPassthroughWindow *overlayWindow;
+@property (nonatomic, strong) UIView *floatingPill;
+@property (nonatomic, strong) UIView *menuContainer;
+@property (nonatomic, strong) UIView *menuCard;
+@property (nonatomic, weak, nullable) UIWindow *previousKeyWindow;
+
+@property (nonatomic, strong) UILabel *appBadgeLabel;
+@property (nonatomic, strong) UILabel *deviceSummaryLabel;
+@property (nonatomic, strong) UISegmentedControl *tabControl;
+@property (nonatomic, strong) UIView *contentContainer;
+
+// Tab 0: Restore
+@property (nonatomic, strong) UITableView *restoreTableView;
+// Tab 1: Change Device
+@property (nonatomic, strong) UIScrollView *deviceScrollView;
+@property (nonatomic, strong) UIButton *modelPickerBtn;
+@property (nonatomic, strong) UIButton *iosPickerBtn;
+@property (nonatomic, strong) UITextField *modelNumField;
+@property (nonatomic, strong) UITextField *serialField;
+@property (nonatomic, strong) UITextField *imeiField;
+@property (nonatomic, strong) UITextField *deviceNameField;
+// Tab 2: Backup
+@property (nonatomic, strong) UIView *backupPaneView;
+@property (nonatomic, strong) UITextField *backupNameField;
+@property (nonatomic, strong) UISwitch *skipCacheSwitch;
+@property (nonatomic, strong) UILabel *backupDeviceNoteLabel;
+
+@property (nonatomic, strong) UIView *busyOverlay;
+@property (nonatomic, strong) UILabel *busyLabel;
+
+@property (nonatomic, strong) NSArray<TVAppModel *> *apps;
+@property (nonatomic, strong, nullable) TVAppModel *selectedApp;
+@property (nonatomic, strong) NSArray<TVBackupModel *> *backups;
+@property (nonatomic, strong) TVDeviceProfile *editingProfile;
+@property (nonatomic, assign) NSInteger selectedPresetIndex;
+@property (nonatomic, assign) NSInteger selectedIOSIndex;
+@property (nonatomic, assign) BOOL installed;
+
+@end
+
+@implementation TVFloatingManager
+
++ (instancetype)sharedManager {
+    static TVFloatingManager *instance = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        instance = [[TVFloatingManager alloc] init];
+    });
+    return instance;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _apps = @[];
+        _backups = @[];
+        _editingProfile = [TVDeviceProfile randomProfileWithPreset:nil iosVersion:nil];
+    }
+    return self;
+}
+
+#pragma mark - Helper Execution
+
+- (nullable NSString *)findHelperPath {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithObjects:
+                                              @"/var/jb/usr/libexec/tikvault-helper",
+                                              @"/usr/libexec/tikvault-helper",
+                                              nil];
+    NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
+    for (NSString *entry in items) {
+        if ([entry hasPrefix:@".jbroot-"]) {
+            [candidates insertObject:[[kTVBundleContainerRoot stringByAppendingPathComponent:entry]
+                                      stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"]
+                             atIndex:0];
+        }
+    }
+    for (NSString *p in candidates) {
+        if ([fm isExecutableFileAtPath:p]) return p;
+    }
+    return nil;
+}
+
+- (nullable NSDictionary *)runHelper:(NSArray<NSString *> *)args {
+    NSString *helper = [self findHelperPath];
+    if (!helper) return @{@"ok": @NO, @"error": @"Không tìm thấy tikvault-helper"};
+
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return @{@"ok": @NO, @"error": @"pipe failed"};
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+
+    NSUInteger argc = args.count + 1;
+    char **argv = calloc(argc + 1, sizeof(char *));
+    argv[0] = strdup(helper.UTF8String);
+    for (NSUInteger i = 0; i < args.count; i++) {
+        argv[i + 1] = strdup(args[i].UTF8String);
+    }
+    argv[argc] = NULL;
+
+    pid_t pid = 0;
+    int rc = posix_spawn(&pid, helper.UTF8String, &actions, NULL, argv, environ);
+    posix_spawn_file_actions_destroy(&actions);
+    close(pipefd[1]);
+    for (NSUInteger i = 0; i < argc; i++) free(argv[i]);
+    free(argv);
+
+    if (rc != 0) {
+        close(pipefd[0]);
+        return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"spawn error %d", rc]};
+    }
+
+    NSMutableData *outData = [NSMutableData data];
+    char buf[4096];
+    ssize_t n;
+    while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
+        [outData appendBytes:buf length:(NSUInteger)n];
+    }
+    close(pipefd[0]);
+
+    int st = 0;
+    waitpid(pid, &st, 0);
+
+    if (outData.length > 0) {
+        id json = [NSJSONSerialization JSONObjectWithData:outData options:0 error:nil];
+        if ([json isKindOfClass:[NSDictionary class]]) return json;
+    }
+    return @{@"ok": @NO, @"error": @"Helper không trả về JSON"};
+}
+
+- (void)launchBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (wsClass && [wsClass respondsToSelector:@selector(defaultWorkspace)]) {
+        id ws = [wsClass performSelector:@selector(defaultWorkspace)];
+        SEL sel = @selector(openApplicationWithBundleID:);
+        if (ws && [ws respondsToSelector:sel]) {
+            BOOL (*fn)(id, SEL, NSString *) = (BOOL (*)(id, SEL, NSString *))objc_msgSend;
+            fn(ws, sel, bundleID);
+        }
+    }
+}
+
+#pragma mark - Install Floating Window
+
+- (void)installFloatingUI {
+    if (self.installed) return;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self tryAttachWindowWithRetry:5];
+    });
+}
+
+- (void)tryAttachWindowWithRetry:(NSInteger)retriesLeft {
+    if (self.installed) return;
+
+    TVPassthroughWindow *win = nil;
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *activeScene = nil;
+        for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+            if ([s isKindOfClass:[UIWindowScene class]] && s.activationState == UISceneActivationStateForegroundActive) {
+                activeScene = (UIWindowScene *)s;
+                break;
+            }
+        }
+        if (!activeScene) {
+            for (UIScene *s in [UIApplication sharedApplication].connectedScenes) {
+                if ([s isKindOfClass:[UIWindowScene class]]) {
+                    activeScene = (UIWindowScene *)s;
+                    break;
+                }
+            }
+        }
+        if (!activeScene && retriesLeft > 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                [self tryAttachWindowWithRetry:retriesLeft - 1];
+            });
+            return;
+        }
+        if (activeScene) {
+            win = [[TVPassthroughWindow alloc] initWithWindowScene:activeScene];
+        }
+    }
+    if (!win) {
+        win = [[TVPassthroughWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    }
+
+    self.installed = YES;
+    win.windowLevel = UIWindowLevelAlert + 500;
+    win.backgroundColor = [UIColor clearColor];
+
+    UIViewController *rootVC = [[UIViewController alloc] init];
+    rootVC.view.backgroundColor = [UIColor clearColor];
+    win.rootViewController = rootVC;
+    self.overlayWindow = win;
+
+    [self buildFloatingPillInView:rootVC.view];
+    [self buildMenuOverlayInView:rootVC.view];
+    win.floatingPill = self.floatingPill;
+    win.menuOverlay = self.menuContainer;
+    win.hidden = NO;
+}
+
+- (void)buildFloatingPillInView:(UIView *)parent {
+    CGRect bounds = [UIScreen mainScreen].bounds;
+    CGFloat w = 44.0, h = 50.0;
+    UIView *pill = [[UIView alloc] initWithFrame:CGRectMake(bounds.size.width - w - 4, bounds.size.height * 0.42, w, h)];
+    pill.backgroundColor = [[UIColor colorWithRed:0.08 green:0.10 blue:0.16 alpha:0.92] colorWithAlphaComponent:0.92];
+    pill.layer.cornerRadius = 14.0;
+    pill.layer.borderWidth = 1.5;
+    pill.layer.borderColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.85].CGColor;
+    pill.layer.shadowColor = [UIColor blackColor].CGColor;
+    pill.layer.shadowOpacity = 0.35;
+    pill.layer.shadowRadius = 6.0;
+    pill.layer.shadowOffset = CGSizeMake(0, 3);
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:pill.bounds];
+    lbl.text = @"TV";
+    lbl.textAlignment = NSTextAlignmentCenter;
+    lbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightHeavy];
+    lbl.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    [pill addSubview:lbl];
+
+    UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePillPan:)];
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(openMenu)];
+    [pill addGestureRecognizer:pan];
+    [pill addGestureRecognizer:tap];
+
+    [parent addSubview:pill];
+    self.floatingPill = pill;
+}
+
+- (void)handlePillPan:(UIPanGestureRecognizer *)pan {
+    UIView *parent = self.floatingPill.superview;
+    CGPoint delta = [pan translationInView:parent];
+    [pan setTranslation:CGPointZero inView:parent];
+
+    CGPoint center = self.floatingPill.center;
+    center.x += delta.x;
+    center.y += delta.y;
+
+    CGRect bounds = parent.bounds;
+    CGFloat halfW = self.floatingPill.bounds.size.width / 2.0;
+    CGFloat halfH = self.floatingPill.bounds.size.height / 2.0;
+    center.x = MAX(halfW + 2, MIN(bounds.size.width - halfW - 2, center.x));
+    center.y = MAX(60 + halfH, MIN(bounds.size.height - 80 - halfH, center.y));
+    self.floatingPill.center = center;
+
+    if (pan.state == UIGestureRecognizerStateEnded || pan.state == UIGestureRecognizerStateCancelled) {
+        // Snap cleanly to left or right edge
+        CGFloat targetX = (center.x < bounds.size.width / 2.0) ? (halfW + 4) : (bounds.size.width - halfW - 4);
+        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionCurveEaseOut animations:^{
+            self.floatingPill.center = CGPointMake(targetX, center.y);
+        } completion:nil];
+    }
+}
+
+#pragma mark - Floating Menu UI
+
+- (void)buildMenuOverlayInView:(UIView *)parent {
+    UIView *backdrop = [[UIView alloc] initWithFrame:parent.bounds];
+    backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    backdrop.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.55];
+    backdrop.hidden = YES;
+
+    UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBackdropTap:)];
+    bgTap.cancelsTouchesInView = NO;
+    [backdrop addGestureRecognizer:bgTap];
+
+    CGFloat cardW = MIN(350.0, parent.bounds.size.width - 28.0);
+    CGFloat cardH = MIN(520.0, parent.bounds.size.height - 110.0);
+    UIView *card = [[UIView alloc] initWithFrame:CGRectMake((parent.bounds.size.width - cardW) / 2.0,
+                                                            (parent.bounds.size.height - cardH) / 2.0,
+                                                            cardW,
+                                                            cardH)];
+    card.backgroundColor = [UIColor colorWithRed:0.09 green:0.10 blue:0.15 alpha:0.98];
+    card.layer.cornerRadius = 18.0;
+    card.layer.borderWidth = 1.0;
+    card.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.12].CGColor;
+    card.clipsToBounds = YES;
+    [backdrop addSubview:card];
+
+    // Header
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, cardW - 70, 24)];
+    titleLbl.text = @"TikVault Quick Menu";
+    titleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    titleLbl.textColor = [UIColor whiteColor];
+    [card addSubview:titleLbl];
+
+    UIButton *closeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    closeBtn.frame = CGRectMake(cardW - 44, 8, 34, 34);
+    [closeBtn setTitle:@"✕" forState:UIControlStateNormal];
+    closeBtn.titleLabel.font = [UIFont systemFontOfSize:18 weight:UIFontWeightBold];
+    [closeBtn setTitleColor:[UIColor lightGrayColor] forState:UIControlStateNormal];
+    [closeBtn addTarget:self action:@selector(closeMenu) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:closeBtn];
+
+    // App selector badge + Device status
+    self.appBadgeLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 40, cardW - 110, 22)];
+    self.appBadgeLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.appBadgeLabel.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    self.appBadgeLabel.text = @"Đang tải app...";
+    [card addSubview:self.appBadgeLabel];
+
+    UIButton *switchAppBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    switchAppBtn.frame = CGRectMake(cardW - 92, 38, 76, 26);
+    [switchAppBtn setTitle:@"Đổi App" forState:UIControlStateNormal];
+    switchAppBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    switchAppBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
+    switchAppBtn.layer.cornerRadius = 8;
+    [switchAppBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    [switchAppBtn addTarget:self action:@selector(cycleSelectedApp) forControlEvents:UIControlEventTouchUpInside];
+    [card addSubview:switchAppBtn];
+
+    self.deviceSummaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 65, cardW - 32, 18)];
+    self.deviceSummaryLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    self.deviceSummaryLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+    [card addSubview:self.deviceSummaryLabel];
+
+    // 3 Tabs: Restore | Change Device | Backup
+    self.tabControl = [[UISegmentedControl alloc] initWithItems:@[@"Restore", @"Change Device", @"Backup"]];
+    self.tabControl.frame = CGRectMake(14, 90, cardW - 28, 32);
+    self.tabControl.selectedSegmentIndex = 0;
+    [self.tabControl addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
+    [card addSubview:self.tabControl];
+
+    CGFloat contentY = 132;
+    self.contentContainer = [[UIView alloc] initWithFrame:CGRectMake(0, contentY, cardW, cardH - contentY)];
+    [card addSubview:self.contentContainer];
+
+    [self buildRestoreTabInFrame:self.contentContainer.bounds];
+    [self buildDeviceTabInFrame:self.contentContainer.bounds];
+    [self buildBackupTabInFrame:self.contentContainer.bounds];
+
+    // Busy overlay
+    self.busyOverlay = [[UIView alloc] initWithFrame:card.bounds];
+    self.busyOverlay.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
+    self.busyOverlay.hidden = YES;
+    UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhiteLarge];
+    spin.center = CGPointMake(cardW / 2.0, cardH / 2.0 - 16);
+    [spin startAnimating];
+    self.busyLabel = [[UILabel alloc] initWithFrame:CGRectMake(20, cardH / 2.0 + 16, cardW - 40, 44)];
+    self.busyLabel.textColor = [UIColor whiteColor];
+    self.busyLabel.textAlignment = NSTextAlignmentCenter;
+    self.busyLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightMedium];
+    self.busyLabel.numberOfLines = 2;
+    [self.busyOverlay addSubview:spin];
+    [self.busyOverlay addSubview:self.busyLabel];
+    [card addSubview:self.busyOverlay];
+
+    [parent addSubview:backdrop];
+    self.menuContainer = backdrop;
+    self.menuCard = card;
+    [self showActiveTab:0];
+}
+
+- (void)buildRestoreTabInFrame:(CGRect)frame {
+    self.restoreTableView = [[UITableView alloc] initWithFrame:frame style:UITableViewStylePlain];
+    self.restoreTableView.backgroundColor = [UIColor clearColor];
+    self.restoreTableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.1];
+    self.restoreTableView.dataSource = self;
+    self.restoreTableView.delegate = self;
+    [self.contentContainer addSubview:self.restoreTableView];
+}
+
+- (UITextField *)makeFieldWithFrame:(CGRect)frame placeholder:(NSString *)ph {
+    UITextField *tf = [[UITextField alloc] initWithFrame:frame];
+    tf.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    tf.textColor = [UIColor whiteColor];
+    tf.font = [UIFont systemFontOfSize:13];
+    tf.layer.cornerRadius = 8;
+    tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 10)];
+    tf.leftViewMode = UITextFieldViewModeAlways;
+    tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:ph
+                                                               attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.55 alpha:1.0]}];
+    tf.delegate = self;
+    tf.autocorrectionType = UITextAutocorrectionTypeNo;
+    tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    return tf;
+}
+
+- (void)buildDeviceTabInFrame:(CGRect)frame {
+    UIScrollView *sv = [[UIScrollView alloc] initWithFrame:frame];
+    CGFloat w = frame.size.width;
+    CGFloat y = 8;
+
+    UIButton *randAllBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    randAllBtn.frame = CGRectMake(14, y, w - 28, 36);
+    randAllBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.18];
+    randAllBtn.layer.cornerRadius = 10;
+    randAllBtn.layer.borderWidth = 1;
+    randAllBtn.layer.borderColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.6].CGColor;
+    [randAllBtn setTitle:@"⚡ Random Full Thiết Bị (Đổi tất cả)" forState:UIControlStateNormal];
+    [randAllBtn setTitleColor:[UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0] forState:UIControlStateNormal];
+    randAllBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [randAllBtn addTarget:self action:@selector(randomizeFullDevice) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:randAllBtn];
+    y += 44;
+
+    // Model picker button
+    self.modelPickerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.modelPickerBtn.frame = CGRectMake(14, y, w - 28, 36);
+    self.modelPickerBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.modelPickerBtn.layer.cornerRadius = 8;
+    self.modelPickerBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    self.modelPickerBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
+    [self.modelPickerBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.modelPickerBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [self.modelPickerBtn addTarget:self action:@selector(cycleDeviceModel) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:self.modelPickerBtn];
+    y += 42;
+
+    // iOS Version picker button
+    self.iosPickerBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    self.iosPickerBtn.frame = CGRectMake(14, y, w - 28, 36);
+    self.iosPickerBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    self.iosPickerBtn.layer.cornerRadius = 8;
+    self.iosPickerBtn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    self.iosPickerBtn.contentEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 10);
+    [self.iosPickerBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    self.iosPickerBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightMedium];
+    [self.iosPickerBtn addTarget:self action:@selector(cycleIOSVersion) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:self.iosPickerBtn];
+    y += 44;
+
+    // Model Number + Random
+    self.modelNumField = [self makeFieldWithFrame:CGRectMake(14, y, w - 72, 34) placeholder:@"Kiểu máy (VD: MU793VN/A)"];
+    UIButton *rModel = [self makeMiniRandomBtnFrame:CGRectMake(w - 52, y, 38, 34) action:@selector(randomModelNum)];
+    [sv addSubview:self.modelNumField];
+    [sv addSubview:rModel];
+    y += 40;
+
+    // Serial Number + Random
+    self.serialField = [self makeFieldWithFrame:CGRectMake(14, y, w - 72, 34) placeholder:@"Số Sê-ri (Serial Number)"];
+    UIButton *rSerial = [self makeMiniRandomBtnFrame:CGRectMake(w - 52, y, 38, 34) action:@selector(randomSerial)];
+    [sv addSubview:self.serialField];
+    [sv addSubview:rSerial];
+    y += 40;
+
+    // IMEI + Random
+    self.imeiField = [self makeFieldWithFrame:CGRectMake(14, y, w - 72, 34) placeholder:@"IMEI (15 số)"];
+    UIButton *rIMEI = [self makeMiniRandomBtnFrame:CGRectMake(w - 52, y, 38, 34) action:@selector(randomIMEI)];
+    [sv addSubview:self.imeiField];
+    [sv addSubview:rIMEI];
+    y += 40;
+
+    // Device Name
+    self.deviceNameField = [self makeFieldWithFrame:CGRectMake(14, y, w - 28, 34) placeholder:@"Tên thiết bị (VD: iPhone)"];
+    [sv addSubview:self.deviceNameField];
+    y += 44;
+
+    UIButton *applyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    applyBtn.frame = CGRectMake(14, y, w - 28, 40);
+    applyBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    applyBtn.layer.cornerRadius = 10;
+    [applyBtn setTitle:@"Áp dụng Device & Mở lại TikTok" forState:UIControlStateNormal];
+    [applyBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    applyBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    [applyBtn addTarget:self action:@selector(applyEditedDevice) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:applyBtn];
+    y += 46;
+
+    UIButton *resetRealBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    resetRealBtn.frame = CGRectMake(14, y, w - 28, 34);
+    [resetRealBtn setTitle:@"Tắt Fake (Dùng lại thông số máy gốc)" forState:UIControlStateNormal];
+    [resetRealBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.35 blue:0.42 alpha:1.0] forState:UIControlStateNormal];
+    resetRealBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    [resetRealBtn addTarget:self action:@selector(clearSpoofDevice) forControlEvents:UIControlEventTouchUpInside];
+    [sv addSubview:resetRealBtn];
+    y += 44;
+
+    sv.contentSize = CGSizeMake(w, y);
+    [self.contentContainer addSubview:sv];
+    self.deviceScrollView = sv;
+    [self syncDeviceFieldsFromProfile];
+}
+
+- (UIButton *)makeMiniRandomBtnFrame:(CGRect)frame action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    b.frame = frame;
+    b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.1];
+    b.layer.cornerRadius = 8;
+    [b setTitle:@"↻" forState:UIControlStateNormal];
+    [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.titleLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightBold];
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+
+- (void)buildBackupTabInFrame:(CGRect)frame {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    CGFloat w = frame.size.width;
+
+    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 28, 20)];
+    lbl.text = @"Tên bản Backup (kèm dữ liệu + device hiện tại):";
+    lbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    lbl.textColor = [UIColor colorWithWhite:0.8 alpha:1.0];
+    [v addSubview:lbl];
+
+    self.backupNameField = [self makeFieldWithFrame:CGRectMake(14, 36, w - 28, 40) placeholder:@"Ví dụ: @acc_tiktok_01"];
+    [v addSubview:self.backupNameField];
+
+    UILabel *cacheLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 90, w - 85, 24)];
+    cacheLbl.text = @"Bỏ qua Cache (Nhẹ & Nhanh)";
+    cacheLbl.font = [UIFont systemFontOfSize:13];
+    cacheLbl.textColor = [UIColor whiteColor];
+    [v addSubview:cacheLbl];
+
+    self.skipCacheSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(w - 65, 86, 51, 31)];
+    self.skipCacheSwitch.on = YES;
+    [v addSubview:self.skipCacheSwitch];
+
+    self.backupDeviceNoteLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, 126, w - 28, 44)];
+    self.backupDeviceNoteLabel.font = [UIFont systemFontOfSize:12];
+    self.backupDeviceNoteLabel.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.9];
+    self.backupDeviceNoteLabel.numberOfLines = 2;
+    [v addSubview:self.backupDeviceNoteLabel];
+
+    UIButton *backupBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    backupBtn.frame = CGRectMake(14, 182, w - 28, 44);
+    backupBtn.backgroundColor = [UIColor colorWithRed:0.99 green:0.17 blue:0.33 alpha:1.0];
+    backupBtn.layer.cornerRadius = 12;
+    [backupBtn setTitle:@"💾 Backup Phone & Dữ Liệu Ngay" forState:UIControlStateNormal];
+    [backupBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    backupBtn.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    [backupBtn addTarget:self action:@selector(performQuickBackup) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:backupBtn];
+
+    UIButton *wipeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    wipeBtn.frame = CGRectMake(14, 238, w - 28, 36);
+    wipeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    wipeBtn.layer.cornerRadius = 10;
+    [wipeBtn setTitle:@"🗑 Xóa trắng TikTok (Wipe để reg/login acc mới)" forState:UIControlStateNormal];
+    [wipeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0] forState:UIControlStateNormal];
+    wipeBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [wipeBtn addTarget:self action:@selector(performQuickWipe) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:wipeBtn];
+
+    [self.contentContainer addSubview:v];
+    self.backupPaneView = v;
+}
+
+#pragma mark - Menu Lifecycle & State
+
+- (void)openMenu {
+    self.previousKeyWindow = [UIApplication sharedApplication].keyWindow;
+    [self.overlayWindow makeKeyAndVisible];
+    self.menuContainer.hidden = NO;
+    self.floatingPill.hidden = YES;
+    [self reloadMenuData];
+}
+
+- (void)closeMenu {
+    [self.overlayWindow endEditing:YES];
+    self.menuContainer.hidden = YES;
+    self.floatingPill.hidden = NO;
+    [self.overlayWindow resignKeyWindow];
+    if (self.previousKeyWindow) {
+        [self.previousKeyWindow makeKeyWindow];
+    }
+}
+
+- (void)handleBackdropTap:(UITapGestureRecognizer *)tap {
+    CGPoint pt = [tap locationInView:self.menuContainer];
+    if (!CGRectContainsPoint(self.menuCard.frame, pt)) {
+        [self closeMenu];
+    } else {
+        [self.menuCard endEditing:YES];
+    }
+}
+
+- (void)tabChanged:(UISegmentedControl *)seg {
+    [self.menuCard endEditing:YES];
+    [self showActiveTab:seg.selectedSegmentIndex];
+}
+
+- (void)showActiveTab:(NSInteger)idx {
+    self.restoreTableView.hidden = (idx != 0);
+    self.deviceScrollView.hidden = (idx != 1);
+    self.backupPaneView.hidden = (idx != 2);
+}
+
+- (void)setBusy:(BOOL)busy text:(nullable NSString *)text {
+    self.busyLabel.text = text ?: @"Đang xử lý...";
+    self.busyOverlay.hidden = !busy;
+}
+
+- (void)showToast:(NSString *)msg {
+    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(20, self.menuCard.bounds.size.height - 56, self.menuCard.bounds.size.width - 40, 38)];
+    toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.88];
+    toast.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    toast.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    toast.textAlignment = NSTextAlignmentCenter;
+    toast.layer.cornerRadius = 10;
+    toast.clipsToBounds = YES;
+    toast.text = msg;
+    [self.menuCard addSubview:toast];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [toast removeFromSuperview];
+    });
+}
+
+- (void)reloadMenuData {
+    [self setBusy:YES text:@"Đang tải danh sách app & backup..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *scanRes = [self runHelper:@[@"scan"]];
+        NSMutableArray<TVAppModel *> *tikApps = [NSMutableArray array];
+        if ([scanRes[@"ok"] boolValue] && [scanRes[@"apps"] isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *d in scanRes[@"apps"]) {
+                TVAppModel *m = [TVAppModel fromDictionary:d];
+                if (m && m.isTikTokVariant) [tikApps addObject:m];
+            }
+            if (tikApps.count == 0) {
+                for (NSDictionary *d in scanRes[@"apps"]) {
+                    TVAppModel *m = [TVAppModel fromDictionary:d];
+                    if (m) [tikApps addObject:m];
+                }
+            }
+        }
+
+        NSString *savedBid = nil;
+        NSData *selData = [NSData dataWithContentsOfFile:kTVSelectedBundlePrefFile];
+        if (selData) {
+            NSDictionary *selJson = [NSJSONSerialization JSONObjectWithData:selData options:0 error:nil];
+            savedBid = selJson[@"bundleIdentifier"];
+        }
+
+        TVAppModel *chosen = nil;
+        for (TVAppModel *a in tikApps) {
+            if ([a.bundleIdentifier isEqualToString:self.selectedApp.bundleIdentifier ?: savedBid]) {
+                chosen = a;
+                break;
+            }
+        }
+        if (!chosen) chosen = tikApps.firstObject;
+
+        NSMutableArray<TVBackupModel *> *bakList = [NSMutableArray array];
+        NSDictionary *bakRes = [self runHelper:@[@"list-backups", chosen.bundleIdentifier ?: @""]];
+        if ([bakRes[@"ok"] boolValue] && [bakRes[@"backups"] isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *bd in bakRes[@"backups"]) {
+                TVBackupModel *bm = [TVBackupModel fromDictionary:bd directoryPath:[kTVBackupsRootDir stringByAppendingPathComponent:bd[@"backupID"] ?: @""]];
+                if (bm) [bakList addObject:bm];
+            }
+        }
+
+        TVDeviceProfile *activeDev = nil;
+        if (chosen.dataContainerPath.length > 0) {
+            NSDictionary *devRes = [self runHelper:@[@"get-device", chosen.dataContainerPath]];
+            if ([devRes[@"ok"] boolValue] && [devRes[@"profile"] isKindOfClass:[NSDictionary class]]) {
+                activeDev = [TVDeviceProfile fromDictionary:devRes[@"profile"]];
+            }
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            self.apps = tikApps;
+            self.selectedApp = chosen;
+            self.backups = bakList;
+            if (activeDev) {
+                self.editingProfile = activeDev;
+            } else {
+                self.editingProfile.spoofEnabled = NO;
+            }
+            [self updateHeaderAndFields];
+            [self.restoreTableView reloadData];
+        });
+    });
+}
+
+- (void)updateHeaderAndFields {
+    if (self.selectedApp) {
+        self.appBadgeLabel.text = [NSString stringWithFormat:@"%@ (%@)", self.selectedApp.displayName, self.selectedApp.bundleIdentifier];
+    } else {
+        self.appBadgeLabel.text = @"Không tìm thấy app TikTok";
+    }
+    self.deviceSummaryLabel.text = [self.editingProfile shortSummary];
+    self.backupDeviceNoteLabel.text = [NSString stringWithFormat:@"Device sẽ lưu kèm: %@", [self.editingProfile shortSummary]];
+    [self syncDeviceFieldsFromProfile];
+}
+
+- (void)cycleSelectedApp {
+    if (self.apps.count <= 1) return;
+    NSUInteger idx = [self.apps indexOfObjectPassingTest:^BOOL(TVAppModel *obj, NSUInteger i, BOOL *stop) {
+        return [obj.bundleIdentifier isEqualToString:self.selectedApp.bundleIdentifier];
+    }];
+    NSUInteger next = (idx == NSNotFound) ? 0 : ((idx + 1) % self.apps.count);
+    self.selectedApp = self.apps[next];
+    [self reloadMenuData];
+}
+
+#pragma mark - Device Editor Actions
+
+- (void)syncDeviceFieldsFromProfile {
+    [self.modelPickerBtn setTitle:[NSString stringWithFormat:@"📱 Dòng máy: %@ (%@)  ▾",
+                                   self.editingProfile.marketingName.length ? self.editingProfile.marketingName : @"Chọn dòng iPhone",
+                                   self.editingProfile.hardwareMachine]
+                         forState:UIControlStateNormal];
+    [self.iosPickerBtn setTitle:[NSString stringWithFormat:@"⚙️ iOS: %@ (%@)  ▾",
+                                 self.editingProfile.systemVersion,
+                                 self.editingProfile.buildVersion]
+                       forState:UIControlStateNormal];
+    self.modelNumField.text = self.editingProfile.modelNumber;
+    self.serialField.text = self.editingProfile.serialNumber;
+    self.imeiField.text = self.editingProfile.imei;
+    self.deviceNameField.text = self.editingProfile.deviceName;
+}
+
+- (void)randomizeFullDevice {
+    NSArray<TVDevicePreset *> *devices = [TVDeviceProfile allDevicePresets];
+    NSArray<TVIOSVersionPreset *> *versions = [TVDeviceProfile allIOSVersionPresets];
+    self.selectedPresetIndex = arc4random_uniform((uint32_t)devices.count);
+    self.selectedIOSIndex = arc4random_uniform((uint32_t)versions.count);
+    self.editingProfile = [TVDeviceProfile randomProfileWithPreset:devices[self.selectedPresetIndex]
+                                                        iosVersion:versions[self.selectedIOSIndex]];
+    [self syncDeviceFieldsFromProfile];
+    [self showToast:@"Đã random thông số mới! Bấm Áp dụng để lưu."];
+}
+
+- (void)cycleDeviceModel {
+    NSArray<TVDevicePreset *> *devices = [TVDeviceProfile allDevicePresets];
+    self.selectedPresetIndex = (self.selectedPresetIndex + 1) % (NSInteger)devices.count;
+    TVDevicePreset *p = devices[self.selectedPresetIndex];
+    self.editingProfile.spoofEnabled = YES;
+    self.editingProfile.marketingName = p.marketingName;
+    self.editingProfile.hardwareMachine = p.hardwareMachine;
+    self.editingProfile.hardwareModel = p.hardwareModel;
+    self.editingProfile.modelNumber = [TVDeviceProfile generateRandomModelNumberWithPrefix:p.modelPrefix];
+    [self syncDeviceFieldsFromProfile];
+}
+
+- (void)cycleIOSVersion {
+    NSArray<TVIOSVersionPreset *> *versions = [TVDeviceProfile allIOSVersionPresets];
+    self.selectedIOSIndex = (self.selectedIOSIndex + 1) % (NSInteger)versions.count;
+    TVIOSVersionPreset *v = versions[self.selectedIOSIndex];
+    self.editingProfile.spoofEnabled = YES;
+    self.editingProfile.systemVersion = v.systemVersion;
+    self.editingProfile.buildVersion = v.buildVersion;
+    [self syncDeviceFieldsFromProfile];
+}
+
+- (void)randomModelNum {
+    NSArray<TVDevicePreset *> *devices = [TVDeviceProfile allDevicePresets];
+    TVDevicePreset *p = devices[self.selectedPresetIndex % (NSInteger)devices.count];
+    self.editingProfile.modelNumber = [TVDeviceProfile generateRandomModelNumberWithPrefix:p.modelPrefix];
+    self.modelNumField.text = self.editingProfile.modelNumber;
+}
+
+- (void)randomSerial {
+    self.editingProfile.serialNumber = [TVDeviceProfile generateRandomSerialNumber];
+    self.serialField.text = self.editingProfile.serialNumber;
+}
+
+- (void)randomIMEI {
+    self.editingProfile.imei = [TVDeviceProfile generateRandomIMEI];
+    self.imeiField.text = self.editingProfile.imei;
+}
+
+- (void)applyEditedDevice {
+    if (!self.selectedApp || self.selectedApp.dataContainerPath.length == 0) {
+        [self showToast:@"Hãy mở TikTok 1 lần trước!"];
+        return;
+    }
+    [self.menuCard endEditing:YES];
+    self.editingProfile.spoofEnabled = YES;
+    self.editingProfile.modelNumber = self.modelNumField.text ?: @"";
+    self.editingProfile.serialNumber = self.serialField.text ?: @"";
+    self.editingProfile.imei = self.imeiField.text ?: @"";
+    self.editingProfile.deviceName = self.deviceNameField.text.length ? self.deviceNameField.text : @"iPhone";
+    if (self.editingProfile.idfv.length == 0) self.editingProfile.idfv = [[NSUUID UUID] UUIDString];
+    if (self.editingProfile.idfa.length == 0) self.editingProfile.idfa = [[NSUUID UUID] UUIDString];
+
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[self.editingProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+    NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
+    NSString *bundleID = self.selectedApp.bundleIdentifier;
+
+    [self setBusy:YES text:@"Đang áp dụng thiết bị & khởi động lại TikTok..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"set-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @"", b64]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                [self updateHeaderAndFields];
+                [self closeMenu];
+                [self launchBundleID:bundleID];
+            } else {
+                [self showToast:res[@"error"] ?: @"Lỗi áp dụng device"];
+            }
+        });
+    });
+}
+
+- (void)clearSpoofDevice {
+    if (!self.selectedApp || self.selectedApp.dataContainerPath.length == 0) return;
+    [self setBusy:YES text:@"Đang khôi phục thiết bị gốc..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"clear-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @""]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                self.editingProfile.spoofEnabled = NO;
+                [self updateHeaderAndFields];
+                [self showToast:@"Đã tắt fake device!"];
+            }
+        });
+    });
+}
+
+#pragma mark - Backup & Wipe Actions
+
+- (void)performQuickBackup {
+    if (!self.selectedApp) {
+        [self showToast:@"Chưa có app TikTok"];
+        return;
+    }
+    [self.menuCard endEditing:YES];
+    NSString *name = self.backupNameField.text.length ? self.backupNameField.text : @"TikTok Profile";
+    NSString *incCache = self.skipCacheSwitch.isOn ? @"0" : @"1";
+    NSString *bundleID = self.selectedApp.bundleIdentifier;
+
+    [self setBusy:YES text:@"Đang backup Data + Keychain + Device..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"quick-backup", bundleID, name, incCache]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                self.backupNameField.text = @"";
+                [self showToast:@"Backup thành công!"];
+                self.tabControl.selectedSegmentIndex = 0;
+                [self showActiveTab:0];
+                [self reloadMenuData];
+            } else {
+                [self showToast:res[@"error"] ?: @"Backup thất bại"];
+            }
+        });
+    });
+}
+
+- (void)performQuickWipe {
+    if (!self.selectedApp) return;
+    NSString *bundleID = self.selectedApp.bundleIdentifier;
+    [self setBusy:YES text:@"Đang xóa trắng dữ liệu & Keychain..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"quick-wipe", bundleID]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                [self showToast:@"Đã xóa trắng! Đang mở TikTok..."];
+                [self closeMenu];
+                [self launchBundleID:bundleID];
+            } else {
+                [self showToast:res[@"error"] ?: @"Wipe thất bại"];
+            }
+        });
+    });
+}
+
+#pragma mark - Restore Table
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return MAX(1, (NSInteger)self.backups.count);
+}
+
+- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    return self.backups.count == 0 ? 60.0 : 68.0;
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (self.backups.count == 0) {
+        UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        empty.backgroundColor = [UIColor clearColor];
+        empty.textLabel.text = @"Chưa có bản backup nào (chọn tab Backup để tạo)";
+        empty.textLabel.textColor = [UIColor colorWithWhite:0.6 alpha:1.0];
+        empty.textLabel.font = [UIFont systemFontOfSize:13];
+        empty.textLabel.textAlignment = NSTextAlignmentCenter;
+        empty.selectionStyle = UITableViewCellSelectionStyleNone;
+        return empty;
+    }
+
+    static NSString *cid = @"TVQuickRestoreCell";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cid];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cid];
+        cell.backgroundColor = [UIColor clearColor];
+    }
+    TVBackupModel *b = self.backups[indexPath.row];
+    cell.textLabel.text = [NSString stringWithFormat:@"%@  (%@)", b.profileName, [b formattedSize]];
+    cell.textLabel.textColor = [UIColor whiteColor];
+    cell.textLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
+
+    NSString *devLine = b.deviceProfile ? [b.deviceProfile shortSummary] : @"Máy gốc";
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\n%@ • %ld Keychain", devLine, [b formattedDate], (long)b.keychainItemCount];
+    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.85];
+    cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
+
+    UILabel *badge = [[UILabel alloc] initWithFrame:CGRectMake(0, 0, 64, 26)];
+    badge.text = @"Restore";
+    badge.textAlignment = NSTextAlignmentCenter;
+    badge.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    badge.textColor = [UIColor blackColor];
+    badge.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    badge.layer.cornerRadius = 8;
+    badge.clipsToBounds = YES;
+    cell.accessoryView = badge;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.backups.count == 0) return;
+
+    TVBackupModel *b = self.backups[indexPath.row];
+    NSString *targetBundle = self.selectedApp ? self.selectedApp.bundleIdentifier : b.bundleIdentifier;
+    [self setBusy:YES text:[NSString stringWithFormat:@"Đang restore '%@' (Data + Device)...", b.profileName]];
+
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"quick-restore", b.backupID, targetBundle ?: @""]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                [self closeMenu];
+                [self launchBundleID:targetBundle];
+            } else {
+                [self showToast:res[@"error"] ?: @"Restore thất bại"];
+            }
+        });
+    });
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)textField {
+    [textField resignFirstResponder];
+    return YES;
+}
+
+@end

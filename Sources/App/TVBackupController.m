@@ -245,6 +245,13 @@ extern char **environ;
         return nil;
     }
 
+    // Export active device profile snapshot attached to this app
+    TVDeviceProfile *activeDevice = [self deviceProfileForApp:app];
+    if (activeDevice) {
+        NSData *devData = [NSJSONSerialization dataWithJSONObject:[activeDevice toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+        [devData writeToFile:[backupDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile] atomically:YES];
+    }
+
     // Export Keychain items for this app
     NSArray<NSString *> *discoveredGroups = [self discoverKeychainGroupsForApp:app];
     NSString *kcPath = [backupDir stringByAppendingPathComponent:kTVBackupKeychainFile];
@@ -271,6 +278,7 @@ extern char **environ;
     model.appGroupCount = groupIDs.count;
     model.keychainItemCount = kcCount;
     model.appGroupIdentifiers = groupIDs;
+    model.deviceProfile = activeDevice;
     model.directoryPath = backupDir;
     model.sizeBytes = [self directorySizeAtPath:backupDir];
 
@@ -286,6 +294,52 @@ extern char **environ;
 
     [self runHelperWithArguments:@[@"fix-perms", backupDir] error:nil];
     return model;
+}
+
++ (void)saveSelectedBundleID:(NSString *)bundleID {
+    if (bundleID.length == 0) return;
+    [[NSFileManager defaultManager] createDirectoryAtPath:kTVBackupsRootDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"bundleIdentifier": bundleID} options:0 error:nil];
+    [data writeToFile:kTVSelectedBundlePrefFile atomically:YES];
+}
+
++ (nullable NSString *)loadSelectedBundleID {
+    NSData *data = [NSData dataWithContentsOfFile:kTVSelectedBundlePrefFile];
+    if (!data) return nil;
+    NSDictionary *dict = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    NSString *bid = dict[@"bundleIdentifier"];
+    return ([bid isKindOfClass:[NSString class]] && bid.length > 0) ? bid : nil;
+}
+
++ (nullable TVDeviceProfile *)deviceProfileForApp:(TVAppModel *)app {
+    if (app.dataContainerPath.length == 0) return nil;
+    NSDictionary *res = [self runHelperWithArguments:@[@"get-device", app.dataContainerPath] error:nil];
+    if ([res[@"ok"] boolValue] && [res[@"profile"] isKindOfClass:[NSDictionary class]]) {
+        return [TVDeviceProfile fromDictionary:res[@"profile"]];
+    }
+    return nil;
+}
+
++ (BOOL)applyDeviceProfile:(TVDeviceProfile *)profile toApp:(TVAppModel *)app error:(NSError **)error {
+    if (app.dataContainerPath.length == 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"TikVault"
+                                         code:13
+                                     userInfo:@{NSLocalizedDescriptionKey: @"App chưa có Data Container. Hãy mở TikTok 1 lần trước khi đổi thiết bị."}];
+        }
+        return NO;
+    }
+    NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[profile toDictionary] options:NSJSONWritingPrettyPrinted error:error];
+    if (!jsonData) return NO;
+    NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
+    NSDictionary *res = [self runHelperWithArguments:@[@"set-device", app.dataContainerPath, app.bundlePath ?: @"", b64] error:error];
+    return [res[@"ok"] boolValue];
+}
+
++ (BOOL)clearDeviceProfileForApp:(TVAppModel *)app error:(NSError **)error {
+    if (app.dataContainerPath.length == 0) return YES;
+    NSDictionary *res = [self runHelperWithArguments:@[@"clear-device", app.dataContainerPath, app.bundlePath ?: @""] error:error];
+    return [res[@"ok"] boolValue];
 }
 
 + (BOOL)restoreBackup:(TVBackupModel *)backup
@@ -316,6 +370,21 @@ extern char **environ;
     NSDictionary *res = [self runHelperWithArguments:args error:error];
     if (!res || ![res[@"ok"] boolValue]) {
         return NO;
+    }
+
+    // Restore device profile from this backup (so restoring item X restores both device X & data X)
+    NSString *bakDevPath = [backup.directoryPath stringByAppendingPathComponent:kTVBackupDeviceProfileFile];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:bakDevPath]) {
+        NSData *devData = [NSData dataWithContentsOfFile:bakDevPath];
+        NSDictionary *devDict = devData ? [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil] : nil;
+        TVDeviceProfile *profile = [TVDeviceProfile fromDictionary:devDict];
+        if (profile) {
+            [self applyDeviceProfile:profile toApp:app error:nil];
+        }
+    } else if (backup.deviceProfile) {
+        [self applyDeviceProfile:backup.deviceProfile toApp:app error:nil];
+    } else {
+        [self clearDeviceProfileForApp:app error:nil];
     }
 
     // Restore Keychain items

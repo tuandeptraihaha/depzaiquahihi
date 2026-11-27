@@ -1,11 +1,13 @@
 #import "TVMainViewController.h"
 #import "TVAppPickerViewController.h"
+#import "TVDeviceEditorViewController.h"
 #import "TVAppScanner.h"
 #import "TVBackupController.h"
 
 @interface TVMainViewController () <UIDocumentPickerDelegate>
 
 @property (nonatomic, strong, nullable) TVAppModel *selectedApp;
+@property (nonatomic, strong, nullable) TVDeviceProfile *activeDeviceProfile;
 @property (nonatomic, strong) NSArray<TVAppModel *> *detectedTikTokApps;
 @property (nonatomic, strong) NSArray<TVBackupModel *> *backups;
 @property (nonatomic, assign) BOOL showAllBackups;
@@ -147,10 +149,13 @@
 
         NSString *filterBundle = self.showAllBackups ? nil : nextSelected.bundleIdentifier;
         NSArray<TVBackupModel *> *backupList = [TVBackupController listBackupsForBundleID:filterBundle];
+        TVDeviceProfile *activeDev = nextSelected ? [TVBackupController deviceProfileForApp:nextSelected] : nil;
+        if (nextSelected) [TVBackupController saveSelectedBundleID:nextSelected.bundleIdentifier];
 
         dispatch_async(dispatch_get_main_queue(), ^{
             self.detectedTikTokApps = apps;
             self.selectedApp = nextSelected;
+            self.activeDeviceProfile = activeDev;
             self.backups = backupList;
             [self.refreshControl endRefreshing];
             [self.tableView reloadData];
@@ -162,6 +167,8 @@
 }
 
 - (void)reloadBackupsOnly {
+    if (self.selectedApp) [TVBackupController saveSelectedBundleID:self.selectedApp.bundleIdentifier];
+    self.activeDeviceProfile = self.selectedApp ? [TVBackupController deviceProfileForApp:self.selectedApp] : nil;
     NSString *filterBundle = self.showAllBackups ? nil : self.selectedApp.bundleIdentifier;
     self.backups = [TVBackupController listBackupsForBundleID:filterBundle];
     [self.tableView reloadData];
@@ -243,6 +250,22 @@
             }
         });
     });
+}
+
+- (void)openDeviceChangerTapped {
+    if (!self.selectedApp) {
+        [self showAlertTitle:@"Chưa chọn app" message:@"Hãy chọn một ứng dụng TikTok trước."];
+        return;
+    }
+    TVDeviceEditorViewController *editor = [[TVDeviceEditorViewController alloc] init];
+    editor.targetApp = self.selectedApp;
+    editor.initialProfile = self.activeDeviceProfile;
+    __weak typeof(self) weakSelf = self;
+    editor.onProfileUpdated = ^{
+        [weakSelf reloadBackupsOnly];
+    };
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:editor];
+    [self presentViewController:nav animated:YES completion:nil];
 }
 
 - (void)launchSelectedAppTapped {
@@ -399,7 +422,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 3;
+    if (section == 1) return 4;
     return MAX(1, (NSInteger)self.backups.count);
 }
 
@@ -459,12 +482,17 @@
     }
 
     if (indexPath.section == 1) {
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
         cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightMedium];
         if (indexPath.row == 0) {
             cell.textLabel.text = @"+ Tạo bản Backup mới";
             cell.textLabel.textColor = [UIColor systemBlueColor];
         } else if (indexPath.row == 1) {
+            cell.textLabel.text = @"Change Device (Đổi dòng máy / IMEI / Sê-ri)";
+            cell.textLabel.textColor = [UIColor systemPurpleColor];
+            cell.detailTextLabel.text = self.activeDeviceProfile ? [self.activeDeviceProfile shortSummary] : @"Đang dùng thông số máy gốc";
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Mở TikTok";
             cell.textLabel.textColor = [UIColor systemGreenColor];
         } else {
@@ -492,16 +520,18 @@
     cell.textLabel.text = b.profileName;
     cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
 
-    NSString *sub = [NSString stringWithFormat:@"%@ • %@ • %ld Group • %ld Keychain",
+    NSString *devDesc = b.deviceProfile ? [b.deviceProfile shortSummary] : @"Máy gốc";
+    NSString *sub = [NSString stringWithFormat:@"%@\n%@ • %@ • %ld Group • %ld Keychain",
+                     devDesc,
                      [b formattedDate],
                      [b formattedSize],
                      (long)b.appGroupCount,
                      (long)b.keychainItemCount];
     if (self.showAllBackups) {
-        sub = [NSString stringWithFormat:@"%@\n%@", b.bundleIdentifier, sub];
+        sub = [NSString stringWithFormat:@"%@ • %@", b.bundleIdentifier, sub];
     }
     cell.detailTextLabel.text = sub;
-    cell.detailTextLabel.numberOfLines = self.showAllBackups ? 2 : 1;
+    cell.detailTextLabel.numberOfLines = 2;
     if (@available(iOS 13.0, *)) {
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     } else {
@@ -518,7 +548,8 @@
         [self pickAppTapped];
     } else if (indexPath.section == 1) {
         if (indexPath.row == 0) [self createBackupTapped];
-        else if (indexPath.row == 1) [self launchSelectedAppTapped];
+        else if (indexPath.row == 1) [self openDeviceChangerTapped];
+        else if (indexPath.row == 2) [self launchSelectedAppTapped];
         else [self wipeSelectedAppTapped];
     } else if (indexPath.section == 2 && self.backups.count > 0) {
         [self presentBackupActionsForIndexPath:indexPath];

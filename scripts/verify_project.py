@@ -61,10 +61,28 @@ def verify_makefile_sources() -> None:
         assert os.path.isfile(os.path.join(ROOT, rel)), f"Missing source file: {rel}"
 
     helper_mk = open(os.path.join(ROOT, "Sources", "Helper", "Makefile"), "r", encoding="utf-8").read()
-    for rel in ["Sources/Helper/main.m", "Sources/Shared/TVAppModel.m", "Sources/Shared/TVBackupModel.m"]:
+    for rel in [
+        "Sources/Helper/main.m",
+        "Sources/Shared/TVAppModel.m",
+        "Sources/Shared/TVBackupModel.m",
+        "Sources/Shared/TVDeviceProfile.m",
+        "Sources/Shared/TVKeychainManager.m",
+    ]:
         assert os.path.isfile(os.path.join(ROOT, rel)), f"Missing helper source: {rel}"
     assert "tikvault-helper" in helper_mk
-    print(f"[OK] Makefile references verified ({len(files)} app sources + helper)")
+
+    tweak_mk = open(os.path.join(ROOT, "Sources", "Tweak", "Makefile"), "r", encoding="utf-8").read()
+    for rel in [
+        "Sources/Tweak/Tweak.xm",
+        "Sources/Tweak/TVFloatingManager.m",
+        "Sources/Tweak/TikVaultTweak.plist",
+    ]:
+        assert os.path.isfile(os.path.join(ROOT, rel)), f"Missing tweak file: {rel}"
+    assert "TikVaultTweak" in tweak_mk
+    with open(os.path.join(ROOT, "Sources", "Tweak", "TikVaultTweak.plist"), "rb") as f:
+        tweak_plist = plistlib.load(f)
+    assert "Filter" in tweak_plist
+    print(f"[OK] Makefile references verified ({len(files)} app sources + helper + tweak)")
 
 
 def verify_icons() -> None:

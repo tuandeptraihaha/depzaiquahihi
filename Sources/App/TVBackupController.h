@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import "../Shared/TVAppModel.h"
 #import "../Shared/TVBackupModel.h"
+#import "../Shared/TVDeviceProfile.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -8,6 +9,13 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (nullable NSString *)helperExecutablePath;
 + (nullable NSDictionary *)runHelperWithArguments:(NSArray<NSString *> *)arguments error:(NSError **)error;
+
++ (void)saveSelectedBundleID:(NSString *)bundleID;
++ (nullable NSString *)loadSelectedBundleID;
+
++ (nullable TVDeviceProfile *)deviceProfileForApp:(TVAppModel *)app;
++ (BOOL)applyDeviceProfile:(TVDeviceProfile *)profile toApp:(TVAppModel *)app error:(NSError **)error;
++ (BOOL)clearDeviceProfileForApp:(TVAppModel *)app error:(NSError **)error;
 
 + (NSArray<TVBackupModel *> *)listBackupsForBundleID:(nullable NSString *)bundleIdentifier;
 + (nullable TVBackupModel *)createBackupForApp:(TVAppModel *)app

@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import "TVDeviceProfile.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -17,6 +18,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) NSInteger keychainItemCount;
 @property (nonatomic, copy) NSArray<NSString *> *appGroupIdentifiers;
 @property (nonatomic, copy) NSString *directoryPath;
+@property (nonatomic, strong, nullable) TVDeviceProfile *deviceProfile;
 
 - (NSDictionary *)toDictionary;
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict directoryPath:(NSString *)dirPath;

@@ -6,4 +6,4 @@ Description: Backup & Restore dữ liệu TikTok (App Data, App Groups, Keychain
 Maintainer: TikVault
 Author: TikVault
 Section: Utilities
-Depends: firmware (>= 12.0), tar
+Depends: firmware (>= 12.0), tar, mobilesubstrate | ellekit | org.coolstar.libhooker
