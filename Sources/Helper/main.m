@@ -262,6 +262,8 @@ static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSStri
     return NO;
 }
 
+static BOOL archiveDirectoryReliable(NSString *tarBin, NSString *srcDir, NSString *outArchive, BOOL includeCaches, NSString **errOut);
+
 static void chownRecursive(NSString *rootPath, uid_t uid, gid_t gid) {
     char *paths[] = {(char *)rootPath.fileSystemRepresentation, NULL};
     FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, NULL);
