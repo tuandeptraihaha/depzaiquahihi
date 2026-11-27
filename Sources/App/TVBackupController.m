@@ -9,7 +9,7 @@ extern char **environ;
 
 @implementation TVBackupController
 
-+ (nullable NSString *)helperExecutablePath {
++ (nullable NSString *)executablePathNamed:(NSString *)name {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableArray<NSString *> *candidates = [NSMutableArray array];
 
@@ -18,20 +18,20 @@ extern char **environ;
     NSString *appsDir = [bundlePath stringByDeletingLastPathComponent];
     NSString *jbRoot = [appsDir stringByDeletingLastPathComponent];
     if (jbRoot.length > 1) {
-        [candidates addObject:[jbRoot stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"]];
+        [candidates addObject:[jbRoot stringByAppendingPathComponent:[@"usr/libexec" stringByAppendingPathComponent:name]]];
     }
 
     [candidates addObjectsFromArray:@[
-        @"/var/jb/usr/libexec/tikvault-helper",
-        @"/usr/libexec/tikvault-helper",
-        [bundlePath stringByAppendingPathComponent:@"tikvault-helper"]
+        [@"/var/jb/usr/libexec" stringByAppendingPathComponent:name],
+        [@"/usr/libexec" stringByAppendingPathComponent:name],
+        [bundlePath stringByAppendingPathComponent:name]
     ]];
 
     NSArray<NSString *> *bundleItems = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
     for (NSString *entry in bundleItems) {
         if ([entry hasPrefix:@".jbroot-"]) {
             NSString *rootHideHelper = [[kTVBundleContainerRoot stringByAppendingPathComponent:entry]
-                                        stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"];
+                                        stringByAppendingPathComponent:[@"usr/libexec" stringByAppendingPathComponent:name]];
             [candidates addObject:rootHideHelper];
         }
     }
@@ -44,13 +44,17 @@ extern char **environ;
     return nil;
 }
 
-+ (nullable NSDictionary *)runHelperWithArguments:(NSArray<NSString *> *)arguments error:(NSError **)error {
-    NSString *helperPath = [self helperExecutablePath];
++ (nullable NSString *)helperExecutablePath {
+    return [self executablePathNamed:@"tikvault-helper"];
+}
+
++ (nullable NSDictionary *)runToolNamed:(NSString *)toolName arguments:(NSArray<NSString *> *)arguments error:(NSError **)error {
+    NSString *helperPath = [self executablePathNamed:toolName];
     if (!helperPath) {
         if (error) {
             *error = [NSError errorWithDomain:@"TikVault"
                                          code:404
-                                     userInfo:@{NSLocalizedDescriptionKey: @"Không tìm thấy tikvault-helper. Hãy cài đặt lại gói từ Sileo."}];
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Không tìm thấy %@. Hãy cài đặt lại gói từ Sileo.", toolName]}];
         }
         return nil;
     }
@@ -99,7 +103,7 @@ extern char **environ;
         if (error) {
             *error = [NSError errorWithDomain:@"TikVault"
                                          code:spawnRes
-                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Lỗi khởi chạy helper (%d): %s", spawnRes, strerror(spawnRes)]}];
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"Lỗi khởi chạy %@ (%d): %s", toolName, spawnRes, strerror(spawnRes)]}];
         }
         return nil;
     }
@@ -124,7 +128,8 @@ extern char **environ;
         id json = [NSJSONSerialization JSONObjectWithData:outData options:0 error:nil];
         if ([json isKindOfClass:[NSDictionary class]]) {
             if (![json[@"ok"] boolValue] && error) {
-                NSString *msg = json[@"error"] ?: @"Helper thất bại";
+                NSString *msg = json[@"error"];
+                if (msg.length == 0) msg = [NSString stringWithFormat:@"%@ thất bại", toolName];
                 *error = [NSError errorWithDomain:@"TikVault" code:1 userInfo:@{NSLocalizedDescriptionKey: msg}];
             }
             return json;
@@ -136,13 +141,27 @@ extern char **environ;
         NSString *diag = errText.length > 0
             ? errText
             : (WIFSIGNALED(status)
-                ? [NSString stringWithFormat:@"Helper bị tín hiệu %d", WTERMSIG(status)]
-                : [NSString stringWithFormat:@"Helper không trả về JSON (rc=%d)", WEXITSTATUS(status)]);
+                ? [NSString stringWithFormat:@"%@ bị tín hiệu %d", toolName, WTERMSIG(status)]
+                : [NSString stringWithFormat:@"%@ không trả về JSON (rc=%d)", toolName, WEXITSTATUS(status)]);
         *error = [NSError errorWithDomain:@"TikVault"
                                      code:-1
                                  userInfo:@{NSLocalizedDescriptionKey: diag}];
     }
     return nil;
+}
+
++ (nullable NSDictionary *)runHelperWithArguments:(NSArray<NSString *> *)arguments error:(NSError **)error {
+    return [self runToolNamed:@"tikvault-helper" arguments:arguments error:error];
+}
+
++ (nullable NSDictionary *)runKeychainCommand:(NSString *)command kcRequest:(id)kcRequest error:(NSError **)error {
+    if (![kcRequest isKindOfClass:[NSDictionary class]]) {
+        return @{@"ok": @YES, @"count": @0};
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:kcRequest options:0 error:error];
+    if (!json) return nil;
+    NSString *b64 = [json base64EncodedStringWithOptions:0];
+    return [self runToolNamed:@"tikvault-kc" arguments:@[command, b64] error:error];
 }
 
 + (unsigned long long)directorySizeAtPath:(NSString *)dirPath {
@@ -247,10 +266,18 @@ extern char **environ;
     if (!res || ![res[@"ok"] boolValue]) {
         return nil;
     }
+    NSDictionary *kcRes = [self runKeychainCommand:@"export" kcRequest:res[@"kcRequest"] error:error];
+    if (!kcRes || ![kcRes[@"ok"] boolValue]) {
+        return nil;
+    }
     NSDictionary *bDict = res[@"backup"];
     if ([bDict isKindOfClass:[NSDictionary class]]) {
         NSString *bid = bDict[@"backupID"] ?: @"";
-        return [TVBackupModel fromDictionary:bDict directoryPath:[kTVBackupsRootDir stringByAppendingPathComponent:bid]];
+        TVBackupModel *model = [TVBackupModel fromDictionary:bDict directoryPath:[kTVBackupsRootDir stringByAppendingPathComponent:bid]];
+        if (model && [kcRes[@"count"] respondsToSelector:@selector(integerValue)]) {
+            model.keychainItemCount = [kcRes[@"count"] integerValue];
+        }
+        return model;
     }
     return nil;
 }
@@ -292,7 +319,9 @@ extern char **environ;
     if (!jsonData) return NO;
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
     NSDictionary *res = [self runHelperWithArguments:@[@"set-device", app.dataContainerPath, app.bundlePath ?: @"", b64, @"1"] error:error];
-    return [res[@"ok"] boolValue];
+    if (!res || ![res[@"ok"] boolValue]) return NO;
+    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:error];
+    return kcRes && [kcRes[@"ok"] boolValue];
 }
 
 + (BOOL)clearDeviceProfileForApp:(TVAppModel *)app error:(NSError **)error {
@@ -318,7 +347,9 @@ extern char **environ;
         backup.backupID,
         app.bundleIdentifier ?: @""
     ] error:error];
-    return [res[@"ok"] boolValue];
+    if (!res || ![res[@"ok"] boolValue]) return NO;
+    NSDictionary *kcRes = [self runKeychainCommand:@"restore" kcRequest:res[@"kcRequest"] error:error];
+    return kcRes && [kcRes[@"ok"] boolValue];
 }
 
 + (BOOL)wipeAppData:(TVAppModel *)app error:(NSError **)error {
@@ -332,7 +363,9 @@ extern char **environ;
     }
 
     NSDictionary *res = [self runHelperWithArguments:@[@"quick-wipe", app.bundleIdentifier ?: @""] error:error];
-    return [res[@"ok"] boolValue];
+    if (!res || ![res[@"ok"] boolValue]) return NO;
+    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:error];
+    return kcRes && [kcRes[@"ok"] boolValue];
 }
 
 + (BOOL)clearSafariData:(NSError **)error {

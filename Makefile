@@ -32,7 +32,7 @@ TikVault_FRAMEWORKS = UIKit Foundation Security
 TikVault_CODESIGN_FLAGS = -SEntitlements.plist
 TikVault_RESOURCE_DIRS = Resources
 
-SUBPROJECTS += Sources/Helper Sources/Tweak
+SUBPROJECTS += Sources/Helper Sources/KeychainHelper Sources/Tweak
 
 include $(THEOS_MAKE_PATH)/application.mk
 include $(THEOS_MAKE_PATH)/aggregate.mk

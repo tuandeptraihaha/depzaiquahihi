@@ -12,6 +12,12 @@ for prefix in "" "/var/jb" /var/containers/Bundle/Application/.jbroot-*; do
         chmod 4755 "$HELPER"
     fi
 
+    KC_HELPER="${prefix}/usr/libexec/tikvault-kc"
+    if [ -f "$KC_HELPER" ]; then
+        chown 501:501 "$KC_HELPER"
+        chmod 0755 "$KC_HELPER"
+    fi
+
     APP="${prefix}/Applications/TikVault.app"
     if [ -d "$APP" ]; then
         if [ -x "${prefix}/usr/bin/uicache" ]; then

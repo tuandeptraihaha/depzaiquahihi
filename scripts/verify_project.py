@@ -66,10 +66,18 @@ def verify_makefile_sources() -> None:
         "Sources/Shared/TVAppModel.m",
         "Sources/Shared/TVBackupModel.m",
         "Sources/Shared/TVDeviceProfile.m",
-        "Sources/Shared/TVKeychainManager.m",
     ]:
         assert os.path.isfile(os.path.join(ROOT, rel)), f"Missing helper source: {rel}"
     assert "tikvault-helper" in helper_mk
+
+    kc_mk = open(os.path.join(ROOT, "Sources", "KeychainHelper", "Makefile"), "r", encoding="utf-8").read()
+    for rel in [
+        "Sources/KeychainHelper/main.m",
+        "Sources/Shared/TVAppModel.m",
+        "Sources/Shared/TVKeychainManager.m",
+    ]:
+        assert os.path.isfile(os.path.join(ROOT, rel)), f"Missing keychain helper source: {rel}"
+    assert "tikvault-kc" in kc_mk
 
     tweak_mk = open(os.path.join(ROOT, "Sources", "Tweak", "Makefile"), "r", encoding="utf-8").read()
     for rel in [

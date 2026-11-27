@@ -95,17 +95,17 @@ extern char **environ;
 
 #pragma mark - Helper Execution
 
-- (nullable NSString *)findHelperPath {
+- (nullable NSString *)findExecutableNamed:(NSString *)execName {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableArray<NSString *> *candidates = [NSMutableArray arrayWithObjects:
-                                              @"/var/jb/usr/libexec/tikvault-helper",
-                                              @"/usr/libexec/tikvault-helper",
+                                              [@"/var/jb/usr/libexec" stringByAppendingPathComponent:execName],
+                                              [@"/usr/libexec" stringByAppendingPathComponent:execName],
                                               nil];
     NSArray<NSString *> *items = [fm contentsOfDirectoryAtPath:kTVBundleContainerRoot error:nil];
     for (NSString *entry in items) {
         if ([entry hasPrefix:@".jbroot-"]) {
             [candidates insertObject:[[kTVBundleContainerRoot stringByAppendingPathComponent:entry]
-                                      stringByAppendingPathComponent:@"usr/libexec/tikvault-helper"]
+                                      stringByAppendingPathComponent:[@"usr/libexec" stringByAppendingPathComponent:execName]]
                              atIndex:0];
         }
     }
@@ -115,9 +115,9 @@ extern char **environ;
     return nil;
 }
 
-- (nullable NSDictionary *)runHelper:(NSArray<NSString *> *)args {
-    NSString *helper = [self findHelperPath];
-    if (!helper) return @{@"ok": @NO, @"error": @"Không tìm thấy tikvault-helper"};
+- (NSDictionary *)runTool:(NSString *)execName args:(NSArray<NSString *> *)args {
+    NSString *helper = [self findExecutableNamed:execName];
+    if (!helper) return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"Không tìm thấy %@", execName]};
 
     int pipefd[2], errfd[2];
     if (pipe(pipefd) != 0) return @{@"ok": @NO, @"error": @"pipe failed"};
@@ -155,7 +155,7 @@ extern char **environ;
     if (rc != 0) {
         close(pipefd[0]);
         close(errfd[0]);
-        return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"spawn error %d", rc]};
+        return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"spawn %@ error %d (%s)", execName, rc, strerror(rc)]};
     }
 
     NSMutableData *outData = [NSMutableData data];
@@ -183,9 +183,25 @@ extern char **environ;
         return @{@"ok": @NO, @"error": errText};
     }
     NSString *diag = WIFSIGNALED(st)
-        ? [NSString stringWithFormat:@"Helper bị tín hiệu %d", WTERMSIG(st)]
-        : [NSString stringWithFormat:@"Helper lỗi (rc=%d, len=%lu)", WEXITSTATUS(st), (unsigned long)outData.length];
+        ? [NSString stringWithFormat:@"%@ bị tín hiệu %d", execName, WTERMSIG(st)]
+        : [NSString stringWithFormat:@"%@ lỗi (rc=%d, len=%lu)", execName, WEXITSTATUS(st), (unsigned long)outData.length];
     return @{@"ok": @NO, @"error": diag};
+}
+
+- (NSDictionary *)runHelper:(NSArray<NSString *> *)args {
+    return [self runTool:@"tikvault-helper" args:args];
+}
+
+- (NSDictionary *)runKeychainCommand:(NSString *)cmd kcRequest:(id)kcRequest {
+    if (![kcRequest isKindOfClass:[NSDictionary class]]) {
+        return @{@"ok": @YES, @"count": @0};
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:kcRequest options:0 error:nil];
+    if (!json) {
+        return @{@"ok": @NO, @"error": @"Serialize kcRequest failed"};
+    }
+    NSString *b64 = [json base64EncodedStringWithOptions:0];
+    return [self runTool:@"tikvault-kc" args:@[cmd, b64]];
 }
 
 - (void)launchBundleID:(NSString *)bundleID {
@@ -673,18 +689,44 @@ extern char **environ;
 }
 
 - (void)showToast:(NSString *)msg {
-    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(20, self.menuCard.bounds.size.height - 56, self.menuCard.bounds.size.width - 40, 38)];
-    toast.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.88];
+    CGFloat maxW = self.menuCard.bounds.size.width - 32.0;
+    UIView *box = [[UIView alloc] initWithFrame:CGRectZero];
+    box.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.92];
+    box.layer.cornerRadius = 10;
+    box.layer.borderWidth = 1.0;
+    box.layer.borderColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.5].CGColor;
+    box.clipsToBounds = YES;
+
+    UILabel *toast = [[UILabel alloc] initWithFrame:CGRectZero];
     toast.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
-    toast.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    toast.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightSemibold];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.layer.cornerRadius = 10;
-    toast.clipsToBounds = YES;
+    toast.numberOfLines = 0;
     toast.text = msg;
-    [self.menuCard addSubview:toast];
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [toast removeFromSuperview];
+
+    CGSize fit = [toast sizeThatFits:CGSizeMake(maxW - 24.0, 220.0)];
+    CGFloat boxH = MAX(38.0, fit.height + 16.0);
+    box.frame = CGRectMake(16.0, self.menuCard.bounds.size.height - boxH - 14.0, maxW, boxH);
+    toast.frame = CGRectMake(12.0, 8.0, maxW - 24.0, boxH - 16.0);
+    [box addSubview:toast];
+    [self.menuCard addSubview:box];
+    NSTimeInterval dur = msg.length > 60 ? 3.8 : 2.4;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(dur * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [box removeFromSuperview];
     });
+}
+
+- (void)showErrorPopup:(NSString *)title message:(NSString *)msg {
+    UIViewController *vc = self.overlayWindow.rootViewController;
+    if (vc) {
+        UIAlertController *ac = [UIAlertController alertControllerWithTitle:title
+                                                                   message:msg
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+        [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleDefault handler:nil]];
+        [vc presentViewController:ac animated:YES completion:nil];
+    } else {
+        [self showToast:msg];
+    }
 }
 
 - (void)reloadMenuData {
@@ -868,13 +910,20 @@ extern char **environ;
     [self setBusy:YES text:@"Đang đổi thiết bị & xóa trắng TikTok + Safari..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"set-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @"", b64, @"1"]];
+        NSDictionary *kcRes = nil;
+        if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+            kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"]];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
-            if ([res[@"ok"] boolValue]) {
+            if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
                 [self updateHeaderAndFields];
-                [self showToast:@"Đã đổi thiết bị & xóa sạch TikTok + Safari! Tự mở TikTok nhé."];
+                [self showToast:@"Đã đổi thiết bị & xóa sạch TikTok + Safari + Keychain! Tự mở TikTok nhé."];
+            } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {
+                [self updateHeaderAndFields];
+                [self showErrorPopup:@"Cảnh báo xóa Keychain" message:kcRes[@"error"] ?: @"Keychain wipe lỗi"];
             } else {
-                [self showToast:res[@"error"] ?: @"Lỗi áp dụng device"];
+                [self showErrorPopup:@"Lỗi đổi thiết bị" message:res[@"error"] ?: @"Lỗi áp dụng device"];
             }
         });
     });
@@ -911,16 +960,25 @@ extern char **environ;
     [self setBusy:YES text:@"Đang backup Data + Keychain + Device..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"quick-backup", bundleID, name, incCache]];
+        NSDictionary *kcRes = nil;
+        if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+            kcRes = [self runKeychainCommand:@"export" kcRequest:res[@"kcRequest"]];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             if ([res[@"ok"] boolValue]) {
                 self.backupNameField.text = @"";
-                [self showToast:@"Backup thành công!"];
+                if (kcRes && ![kcRes[@"ok"] boolValue]) {
+                    [self showErrorPopup:@"Backup xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain export lỗi"];
+                } else {
+                    NSInteger kcCount = kcRes ? [kcRes[@"count"] integerValue] : 0;
+                    [self showToast:[NSString stringWithFormat:@"Backup thành công! (%ld Keychain)", (long)kcCount]];
+                }
                 self.tabControl.selectedSegmentIndex = 0;
                 [self showActiveTab:0];
                 [self reloadMenuData];
             } else {
-                [self showToast:res[@"error"] ?: @"Backup thất bại"];
+                [self showErrorPopup:@"Backup thất bại" message:res[@"error"] ?: @"Backup thất bại"];
             }
         });
     });
@@ -932,14 +990,18 @@ extern char **environ;
     [self setBusy:YES text:@"Đang xóa trắng dữ liệu & Keychain..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"quick-wipe", bundleID]];
+        NSDictionary *kcRes = nil;
+        if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+            kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"]];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
-            if ([res[@"ok"] boolValue]) {
-                [self showToast:@"Đã xóa trắng! Đang mở TikTok..."];
-                [self closeMenu];
-                [self launchBundleID:bundleID];
+            if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
+                [self showToast:@"Đã xóa trắng toàn bộ! Tự mở TikTok để kiểm tra."];
+            } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {
+                [self showErrorPopup:@"Wipe Data xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain wipe lỗi"];
             } else {
-                [self showToast:res[@"error"] ?: @"Wipe thất bại"];
+                [self showErrorPopup:@"Wipe thất bại" message:res[@"error"] ?: @"Wipe thất bại"];
             }
         });
     });
@@ -1021,13 +1083,20 @@ extern char **environ;
 
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"quick-restore", b.backupID, targetBundle ?: @""]];
+        NSDictionary *kcRes = nil;
+        if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+            kcRes = [self runKeychainCommand:@"restore" kcRequest:res[@"kcRequest"]];
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
-            if ([res[@"ok"] boolValue]) {
+            if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
+                [self showToast:@"Restore thành công!"];
                 [self closeMenu];
                 [self launchBundleID:targetBundle];
+            } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {
+                [self showErrorPopup:@"Restore Data xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain restore lỗi"];
             } else {
-                [self showToast:res[@"error"] ?: @"Restore thất bại"];
+                [self showErrorPopup:@"Restore thất bại" message:res[@"error"] ?: @"Restore thất bại"];
             }
         });
     });
