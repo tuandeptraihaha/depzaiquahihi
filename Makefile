@@ -1,0 +1,32 @@
+TARGET = iphone:clang:latest:12.0
+ifeq ($(THEOS_PACKAGE_SCHEME),rootless)
+TARGET = iphone:clang:latest:15.0
+endif
+
+ARCHS = arm64
+PACKAGE_VERSION = 1.0.0
+
+include $(THEOS)/makefiles/common.mk
+
+APPLICATION_NAME = TikVault
+
+TikVault_FILES = \
+	Sources/App/main.m \
+	Sources/App/AppDelegate.m \
+	Sources/App/TVMainViewController.m \
+	Sources/App/TVAppPickerViewController.m \
+	Sources/App/TVAppScanner.m \
+	Sources/App/TVBackupController.m \
+	Sources/Shared/TVAppModel.m \
+	Sources/Shared/TVBackupModel.m \
+	Sources/Shared/TVKeychainManager.m
+
+TikVault_CFLAGS = -fobjc-arc -ISources/Shared -Wno-deprecated-declarations
+TikVault_FRAMEWORKS = UIKit Foundation Security
+TikVault_CODESIGN_FLAGS = -SEntitlements.plist
+TikVault_RESOURCE_DIRS = Resources
+
+SUBPROJECTS += Sources/Helper
+
+include $(THEOS_MAKE_PATH)/application.mk
+include $(THEOS_MAKE_PATH)/aggregate.mk

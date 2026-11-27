@@ -1,0 +1,85 @@
+name: Build TikVault & Publish Sileo Repo
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          brew install ldid dpkg zstd
+
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+
+      - name: Prepare scripts and permissions
+        run: |
+          python3 scripts/generate_icons.py
+          python3 -c "
+          for p in ['layout/DEBIAN/postinst', 'layout/DEBIAN/prerm']:
+              data = open(p, 'rb').read().replace(b'\r\n', b'\n')
+              open(p, 'wb').write(data)
+          "
+          chmod 0755 layout/DEBIAN/postinst layout/DEBIAN/prerm
+
+      - name: Build Rootful (.deb - iphoneos-arm)
+        run: |
+          export THEOS="$HOME/theos"
+          make clean || true
+          make package FINALPACKAGE=1
+
+      - name: Build Rootless (.deb - iphoneos-arm64)
+        run: |
+          export THEOS="$HOME/theos"
+          make clean
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+
+      - name: Generate Sileo APT Repository
+        run: |
+          REPO_URL="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}"
+          python3 scripts/generate_repo.py \
+            --debs-dir packages \
+            --out-dir dist-repo \
+            --template-dir repo-template \
+            --base-url "$REPO_URL"
+          ls -la dist-repo dist-repo/debs
+
+      - name: Upload .deb packages as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tikvault-debs
+          path: packages/*.deb
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-repo
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy Sileo Repo to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

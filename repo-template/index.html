@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TikVault — Nguồn Sileo</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d0f17;
+      --card: #161926;
+      --border: #262b3f;
+      --text: #f3f5f9;
+      --muted: #98a2b3;
+      --cyan: #25f4ee;
+      --pink: #fe2c55;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top right, #1e1629 0%, var(--bg) 55%);
+      color: var(--text);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .card {
+      width: 100%;
+      max-width: 520px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .header img {
+      width: 64px;
+      height: 64px;
+      border-radius: 15px;
+    }
+    h1 { margin: 0; font-size: 24px; }
+    .subtitle { color: var(--muted); font-size: 14px; margin-top: 4px; }
+    p { color: var(--muted); line-height: 1.55; font-size: 15px; }
+    .actions {
+      display: grid;
+      gap: 10px;
+      margin-top: 20px;
+    }
+    .btn {
+      display: block;
+      text-align: center;
+      text-decoration: none;
+      padding: 13px 16px;
+      border-radius: 12px;
+      font-weight: 600;
+      font-size: 15px;
+      transition: opacity 0.15s ease;
+    }
+    .btn:hover { opacity: 0.9; }
+    .btn-sileo {
+      background: linear-gradient(135deg, var(--cyan), #18c7c2);
+      color: #081214;
+    }
+    .btn-zebra {
+      background: #23283b;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .btn-cydia {
+      background: #23283b;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .debs {
+      margin-top: 22px;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+    }
+    .debs a { color: var(--cyan); text-decoration: none; }
+    code {
+      display: block;
+      margin-top: 8px;
+      padding: 10px 12px;
+      background: #0d0f17;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: #d0d7e3;
+      word-break: break-all;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="header">
+      <img src="CydiaIcon.png" alt="TikVault Icon" />
+      <div>
+        <h1>TikVault Repo</h1>
+        <div class="subtitle">Backup &amp; Restore TikTok cho iOS Jailbreak</div>
+      </div>
+    </div>
+
+    <p>
+      Hỗ trợ cả <strong>Rootless</strong> (Dopamine / palera1n iOS 15–16+) và
+      <strong>Rootful</strong> (unc0ver / checkra1n iOS 12–14). Tự động quét bản chính &amp; bản clone,
+      sao lưu đầy đủ App Data, App Groups và Keychain.
+    </p>
+
+    <div class="actions">
+      <a class="btn btn-sileo" id="sileo-btn" href="sileo://source/{{BASE_URL}}">Thêm vào Sileo</a>
+      <a class="btn btn-zebra" id="zebra-btn" href="zbra://sources/add/{{BASE_URL}}">Thêm vào Zebra</a>
+      <a class="btn btn-cydia" id="cydia-btn" href="cydia://url/https://cydia.saurik.com/api/share#?source={{BASE_URL}}">Thêm vào Cydia</a>
+    </div>
+
+    <div class="debs">
+      URL nguồn APT:
+      <code id="repo-url">{{BASE_URL}}</code>
+      <p style="margin-bottom: 6px;">Tải file .deb thủ công:</p>
+      <div>• Rootless (iOS 15–16+, arm64): <a href="debs/{{ROOTLESS_DEB}}">{{ROOTLESS_DEB}}</a></div>
+      <div>• Rootful (iOS 12–14, arm): <a href="debs/{{ROOTFUL_DEB}}">{{ROOTFUL_DEB}}</a></div>
+    </div>
+  </main>
+
+  <script>
+    (function () {
+      var url = window.location.origin + window.location.pathname.replace(/\/index\.html$/, '').replace(/\/$/, '');
+      document.getElementById('repo-url').textContent = url;
+      document.getElementById('sileo-btn').href = 'sileo://source/' + url;
+      document.getElementById('zebra-btn').href = 'zbra://sources/add/' + url;
+      document.getElementById('cydia-btn').href = 'cydia://url/https://cydia.saurik.com/api/share#?source=' + encodeURIComponent(url);
+    })();
+  </script>
+</body>
+</html>

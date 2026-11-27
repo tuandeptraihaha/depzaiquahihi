@@ -1,0 +1,58 @@
+{
+  "class": "DepictionTabView",
+  "minVersion": "0.1",
+  "headerImage": "{{BASE_URL}}/CydiaIcon.png",
+  "tintColor": "#25F4EE",
+  "tabs": [
+    {
+      "class": "DepictionStackView",
+      "tabname": "Chi tiết",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "TikVault — Backup & Restore TikTok",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "Công cụ **Backup & Restore** chuyên dụng cho TikTok trên iOS Jailbreak (hỗ trợ cả **Rootless** iOS 15–16+ và **Rootful** iOS 12–14).\n\n### Tính năng chính\n- **Tự động quét** mọi ứng dụng TikTok và các bản clone đang cài trên máy.\n- **Sao lưu trọn vẹn**: App Data Container, App Group Containers và Keychain.\n- **Khôi phục nhanh**: Tự đóng TikTok, phục hồi dữ liệu, cấp lại quyền `mobile:mobile`, làm mới `cfprefsd` và mở lại app.\n- **Xóa trắng (Wipe)**: Dọn sạch phiên đăng nhập hiện tại để đăng nhập tài khoản mới.\n- **Xuất / Nhập file `.tvbak`**: Chia sẻ bản sao lưu qua Tệp / AirDrop / Telegram."
+        },
+        {
+          "class": "DepictionSeparatorView"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Phiên bản",
+          "text": "1.0.0"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Hỗ trợ iOS",
+          "text": "iOS 12.0 – 16+ (Rootful & Rootless)"
+        },
+        {
+          "class": "DepictionTableTextView",
+          "title": "Nơi lưu Backup",
+          "text": "/var/mobile/Documents/TikVaultBackups"
+        }
+      ]
+    },
+    {
+      "class": "DepictionStackView",
+      "tabname": "Lịch sử",
+      "views": [
+        {
+          "class": "DepictionSubheaderView",
+          "title": "v1.0.0",
+          "useBoldText": true,
+          "useBottomMargin": false
+        },
+        {
+          "class": "DepictionMarkdownView",
+          "markdown": "- Ra mắt bản đầu tiên hỗ trợ Rootless (`iphoneos-arm64`) và Rootful (`iphoneos-arm`).\n- Hỗ trợ Backup / Restore / Wipe / Export `.tvbak`."
+        }
+      ]
+    }
+  ]
+}

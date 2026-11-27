@@ -1,0 +1,15 @@
+#!/bin/sh
+set -e
+
+for prefix in "" "/var/jb"; do
+    APP="${prefix}/Applications/TikVault.app"
+    if [ -d "$APP" ]; then
+        if command -v uicache >/dev/null 2>&1; then
+            uicache -u "$APP" >/dev/null 2>&1 || true
+        elif [ -x "${prefix}/usr/bin/uicache" ]; then
+            "${prefix}/usr/bin/uicache" -u "$APP" >/dev/null 2>&1 || true
+        fi
+    fi
+done
+
+exit 0
