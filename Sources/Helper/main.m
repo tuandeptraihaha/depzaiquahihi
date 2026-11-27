@@ -351,9 +351,18 @@ static NSString *processExecutablePath(pid_t pid) {
     return result;
 }
 
+static NSString *normalizeVarPath(NSString *path) {
+    if ([path hasPrefix:@"/private/var/"]) {
+        return [path substringFromIndex:8]; // strip "/private" -> "/var/..."
+    }
+    return path;
+}
+
 static void killProcessesMatchingPrefix(NSString *pathPrefix, NSString *exactCommFallback) {
     if (pathPrefix.length == 0 && exactCommFallback.length == 0) return;
 
+    NSString *normPrefix = normalizeVarPath(pathPrefix);
+    NSString *fallbackExec = pathPrefix.length > 0 ? pathPrefix.lastPathComponent : nil;
     pid_t selfPid = getpid();
     NSMutableArray<NSNumber *> *targets = [NSMutableArray array];
 
@@ -364,11 +373,16 @@ static void killProcessesMatchingPrefix(NSString *pathPrefix, NSString *exactCom
 
         NSString *execPath = processExecutablePath(pid);
         if (execPath.length == 0) continue;
+        NSString *normExec = normalizeVarPath(execPath);
 
         BOOL match = NO;
-        if (pathPrefix.length > 0 && [execPath hasPrefix:pathPrefix]) {
+        if (normPrefix.length > 0 && [normExec hasPrefix:normPrefix]) {
             match = YES;
-        } else if (exactCommFallback.length > 0 && [execPath.lastPathComponent isEqualToString:exactCommFallback]) {
+        } else if (fallbackExec.length > 0 &&
+                   [normExec hasPrefix:@"/var/containers/Bundle/Application/"] &&
+                   [normExec.lastPathComponent isEqualToString:fallbackExec]) {
+            match = YES;
+        } else if (exactCommFallback.length > 0 && [normExec.lastPathComponent isEqualToString:exactCommFallback]) {
             match = YES;
         }
         if (match) {
@@ -617,6 +631,8 @@ static NSArray<TVAppModel *> *buildScannedApps(BOOL onlyTikTok) {
         NSString *expectedPrefix = [NSString stringWithFormat:@"group.%@", bundleID];
         [groupMap enumerateKeysAndObjectsUsingBlock:^(NSString *gid, NSDictionary *obj, BOOL *stop) {
             if ([gid isEqualToString:expectedPrefix] || [gid hasPrefix:[expectedPrefix stringByAppendingString:@"."]]) {
+                [claimedGroups addObject:gid];
+            } else if (isTikTok && looksLikeTikTokApp(gid, nil, nil)) {
                 [claimedGroups addObject:gid];
             }
         }];
@@ -1306,12 +1322,18 @@ static int cmdSetDevice(int argc, const char *argv[]) {
     TVAppModel *matchedApp = nil;
     if (shouldWipe) {
         gHelperStage = "set-device:wipe-target";
+        NSString *normDataPath = normalizeVarPath(dataPath);
+        NSString *normBundlePath = normalizeVarPath(bundlePath);
         NSArray<TVAppModel *> *apps = buildScannedApps(NO);
         for (TVAppModel *a in apps) {
-            if ([a.dataContainerPath isEqualToString:dataPath] || (bundlePath.length > 0 && [a.bundlePath isEqualToString:bundlePath])) {
+            if ([normalizeVarPath(a.dataContainerPath) isEqualToString:normDataPath] ||
+                (normBundlePath.length > 0 && [normalizeVarPath(a.bundlePath) isEqualToString:normBundlePath])) {
                 matchedApp = a;
                 break;
             }
+        }
+        if (matchedApp.bundlePath.length > 0) {
+            killProcessesMatchingPrefix(matchedApp.bundlePath, matchedApp.executableName);
         }
 
         if (dataPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:dataPath]) {

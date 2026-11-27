@@ -56,6 +56,11 @@
             return YES;
         }
     }
+    if (app.isTikTokVariant) {
+        for (NSString *kw in @[@"musically", @"tiktok", @"aweme", @"zhiliaoapp", @"bytedance"]) {
+            if ([lowerAgrp containsString:kw]) return YES;
+        }
+    }
     return NO;
 }
 
@@ -106,6 +111,7 @@
             NSDictionary *query = @{
                 (__bridge id)kSecClass: secClass,
                 (__bridge id)kSecAttrAccessGroup: agrp,
+                (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
                 (__bridge id)kSecReturnAttributes: @YES,
                 (__bridge id)kSecReturnData: @YES,
                 (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll
@@ -137,6 +143,7 @@
         // 2) Fallback: wildcard query across accessible groups, filtered strictly to target app
         NSDictionary *wildcardQuery = @{
             (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
             (__bridge id)kSecReturnAttributes: @YES,
             (__bridge id)kSecReturnData: @YES,
             (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll
@@ -204,7 +211,8 @@
         for (NSString *agrp in candidates) {
             NSDictionary *deleteQuery = @{
                 (__bridge id)kSecClass: secClass,
-                (__bridge id)kSecAttrAccessGroup: agrp
+                (__bridge id)kSecAttrAccessGroup: agrp,
+                (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny
             };
             OSStatus status = SecItemDelete((__bridge CFDictionaryRef)deleteQuery);
             if (status == errSecSuccess) {
@@ -215,7 +223,9 @@
         // Also delete any matching items found via wildcard scan
         NSDictionary *scanQuery = @{
             (__bridge id)kSecClass: secClass,
+            (__bridge id)kSecAttrSynchronizable: (__bridge id)kSecAttrSynchronizableAny,
             (__bridge id)kSecReturnAttributes: @YES,
+            (__bridge id)kSecReturnPersistentRef: @YES,
             (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll
         };
         CFTypeRef result = NULL;
@@ -227,8 +237,16 @@
                 if (![self accessGroup:agrp matchesApp:app explicitGroups:explicitSet]) {
                     continue;
                 }
+                id persistRef = item[(__bridge id)kSecValuePersistentRef];
+                if (persistRef) {
+                    if (SecItemDelete((__bridge CFDictionaryRef)@{(__bridge id)kSecValuePersistentRef: persistRef}) == errSecSuccess) {
+                        deleted++;
+                        continue;
+                    }
+                }
                 NSMutableDictionary *singleDelete = [NSMutableDictionary dictionary];
                 singleDelete[(__bridge id)kSecClass] = secClass;
+                singleDelete[(__bridge id)kSecAttrSynchronizable] = (__bridge id)kSecAttrSynchronizableAny;
                 if (agrp) singleDelete[(__bridge id)kSecAttrAccessGroup] = agrp;
                 if (item[(__bridge id)kSecAttrService]) singleDelete[(__bridge id)kSecAttrService] = item[(__bridge id)kSecAttrService];
                 if (item[(__bridge id)kSecAttrAccount]) singleDelete[(__bridge id)kSecAttrAccount] = item[(__bridge id)kSecAttrAccount];

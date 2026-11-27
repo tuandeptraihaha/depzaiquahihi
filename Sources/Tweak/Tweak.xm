@@ -92,6 +92,36 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
     return orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
 }
 
+static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
+static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    if (name && namelen >= 2 && gActiveSpoofProfile.spoofEnabled) {
+        NSString *replacement = nil;
+        if (name[0] == CTL_HW && name[1] == HW_MACHINE) {
+            replacement = gActiveSpoofProfile.hardwareMachine;
+        } else if (name[0] == CTL_HW && name[1] == HW_MODEL) {
+            replacement = gActiveSpoofProfile.hardwareModel;
+        } else if (name[0] == CTL_KERN && name[1] == KERN_OSRELEASE) {
+            replacement = gActiveSpoofProfile.systemVersion;
+        }
+        if (replacement.length > 0) {
+            const char *cstr = replacement.UTF8String;
+            size_t needed = strlen(cstr) + 1;
+            if (oldlenp) {
+                if (!oldp) {
+                    *oldlenp = needed;
+                    return 0;
+                }
+                size_t copyLen = MIN(*oldlenp, needed);
+                memcpy(oldp, cstr, copyLen);
+                if (copyLen > 0) ((char *)oldp)[copyLen - 1] = '\0';
+                *oldlenp = needed;
+                return 0;
+            }
+        }
+    }
+    return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
+}
+
 static CFTypeRef (*orig_MGCopyAnswer)(CFStringRef property);
 static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
     if (property && gActiveSpoofProfile.spoofEnabled) {
@@ -485,6 +515,7 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
 
         MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
         MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
+        MSHookFunction((void *)sysctl, (void *)hook_sysctl, (void **)&orig_sysctl);
 
         void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
         if (mgHandle) {
@@ -500,6 +531,17 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             if (ioSym) {
                 MSHookFunction(ioSym, (void *)hook_IORegistryEntryCreateCFProperty, (void **)&orig_IORegistryEntryCreateCFProperty);
             }
+        }
+
+        if (!isPreferences && !isSafari) {
+            NSString *markerPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/com.tikvault.tweak_active.json"];
+            NSData *marker = [NSJSONSerialization dataWithJSONObject:@{
+                @"bundleID": bundleID,
+                @"machine": profile.hardwareMachine ?: @"",
+                @"marketingName": profile.marketingName ?: @"",
+                @"systemVersion": profile.systemVersion ?: @""
+            } options:0 error:nil];
+            [marker writeToFile:markerPath atomically:YES];
         }
     }
 }
