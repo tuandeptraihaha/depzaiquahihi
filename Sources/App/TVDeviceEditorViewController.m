@@ -146,18 +146,13 @@
     NSError *err = nil;
     if ([TVBackupController applyDeviceProfile:self.profile toApp:self.targetApp error:&err]) {
         if (self.onProfileUpdated) self.onProfileUpdated();
-        UIAlertController *done = [UIAlertController alertControllerWithTitle:@"Đã đổi thiết bị"
-                                                                    message:[NSString stringWithFormat:@"%@ sẽ dùng thông số %@ (iOS %@) khi mở lại.",
-                                                                             self.targetApp.displayName,
+        UIAlertController *done = [UIAlertController alertControllerWithTitle:@"Đã đổi thiết bị & xóa sạch dữ liệu"
+                                                                    message:[NSString stringWithFormat:@"Đã áp dụng %@ (iOS %@) và xóa sạch dữ liệu gốc của %@ + Safari.\n\nBạn có thể tự mở TikTok khi sẵn sàng.",
                                                                              self.profile.marketingName,
-                                                                             self.profile.systemVersion]
+                                                                             self.profile.systemVersion,
+                                                                             self.targetApp.displayName]
                                                              preferredStyle:UIAlertControllerStyleAlert];
-        [done addAction:[UIAlertAction actionWithTitle:@"Mở TikTok ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self dismissViewControllerAnimated:YES completion:^{
-                [TVAppScanner launchAppWithBundleIdentifier:self.targetApp.bundleIdentifier];
-            }];
-        }]];
-        [done addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) {
+        [done addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self dismissViewControllerAnimated:YES completion:nil];
         }]];
         [self presentViewController:done animated:YES completion:nil];

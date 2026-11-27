@@ -271,12 +271,14 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
 static id tv_spoofedAboutValueForKey(NSString *key, id origVal) {
     if (!gActiveSpoofProfile.spoofEnabled || key.length == 0) return origVal;
     NSString *lower = key.lowercaseString;
-    if ([lower containsString:@"productmodel"] ||
-        [lower containsString:@"modelname"] ||
-        [lower containsString:@"model_name"] ||
-        [lower containsString:@"marketingname"]) {
+    if ([lower isEqualToString:@"productmodelname"] ||
+        [lower isEqualToString:@"modelname"] ||
+        [lower isEqualToString:@"model_name"] ||
+        [lower isEqualToString:@"marketingname"]) {
         if (gActiveSpoofProfile.marketingName.length > 0) return gActiveSpoofProfile.marketingName;
-    } else if ([lower containsString:@"modelnumber"] || [lower containsString:@"model_number"]) {
+    } else if ([lower isEqualToString:@"productmodel"] ||
+               [lower containsString:@"modelnumber"] ||
+               [lower containsString:@"model_number"]) {
         if (gActiveSpoofProfile.modelNumber.length > 0) return gActiveSpoofProfile.modelNumber;
     } else if ([lower containsString:@"serial"] || [lower isEqualToString:@"csn"]) {
         if (gActiveSpoofProfile.serialNumber.length > 0) return gActiveSpoofProfile.serialNumber;
@@ -320,11 +322,18 @@ static void tv_applySpoofToAboutCell(id controller, UITableViewCell *cell, NSInd
     NSString *origDetail = cell.detailTextLabel.text;
     NSString *replacement = nil;
 
-    if ([specId containsString:@"productmodel"] ||
-        [specId containsString:@"modelname"] ||
-        [specId containsString:@"model_name"] ||
-        [title isEqualToString:@"tên kiểu máy"] ||
-        [title isEqualToString:@"model name"]) {
+    // Match explicit localized title first so ProductModel (Model Number) never collides with Model Name
+    if ([title isEqualToString:@"số máy"] ||
+        [title isEqualToString:@"model number"] ||
+        [specId containsString:@"modelnumber"] ||
+        [specId containsString:@"model_number"] ||
+        [specId isEqualToString:@"productmodel"]) {
+        if (gActiveSpoofProfile.modelNumber.length > 0) replacement = gActiveSpoofProfile.modelNumber;
+    } else if ([title isEqualToString:@"tên kiểu máy"] ||
+               [title isEqualToString:@"model name"] ||
+               [specId isEqualToString:@"productmodelname"] ||
+               [specId containsString:@"modelname"] ||
+               [specId containsString:@"model_name"]) {
         if (gActiveSpoofProfile.marketingName.length > 0) replacement = gActiveSpoofProfile.marketingName;
     } else if ([specId containsString:@"sw_version"] ||
                [specId containsString:@"osversion"] ||
@@ -339,11 +348,6 @@ static void tv_applySpoofToAboutCell(id controller, UITableViewCell *cell, NSInd
                 replacement = gActiveSpoofProfile.systemVersion;
             }
         }
-    } else if ([specId containsString:@"modelnumber"] ||
-               [specId containsString:@"model_number"] ||
-               [title isEqualToString:@"số máy"] ||
-               [title isEqualToString:@"model number"]) {
-        if (gActiveSpoofProfile.modelNumber.length > 0) replacement = gActiveSpoofProfile.modelNumber;
     } else if ([specId containsString:@"serial"] ||
                [title isEqualToString:@"số sê-ri"] ||
                [title isEqualToString:@"serial number"]) {

@@ -119,14 +119,22 @@ extern char **environ;
     NSString *helper = [self findHelperPath];
     if (!helper) return @{@"ok": @NO, @"error": @"Không tìm thấy tikvault-helper"};
 
-    int pipefd[2];
+    int pipefd[2], errfd[2];
     if (pipe(pipefd) != 0) return @{@"ok": @NO, @"error": @"pipe failed"};
+    if (pipe(errfd) != 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return @{@"ok": @NO, @"error": @"err pipe failed"};
+    }
 
     posix_spawn_file_actions_t actions;
     posix_spawn_file_actions_init(&actions);
     posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+    posix_spawn_file_actions_addclose(&actions, errfd[0]);
     posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, errfd[1], STDERR_FILENO);
     posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+    posix_spawn_file_actions_addclose(&actions, errfd[1]);
 
     NSUInteger argc = args.count + 1;
     char **argv = calloc(argc + 1, sizeof(char *));
@@ -140,21 +148,28 @@ extern char **environ;
     int rc = posix_spawn(&pid, helper.UTF8String, &actions, NULL, argv, environ);
     posix_spawn_file_actions_destroy(&actions);
     close(pipefd[1]);
+    close(errfd[1]);
     for (NSUInteger i = 0; i < argc; i++) free(argv[i]);
     free(argv);
 
     if (rc != 0) {
         close(pipefd[0]);
+        close(errfd[0]);
         return @{@"ok": @NO, @"error": [NSString stringWithFormat:@"spawn error %d", rc]};
     }
 
     NSMutableData *outData = [NSMutableData data];
+    NSMutableData *errData = [NSMutableData data];
     char buf[4096];
     ssize_t n;
     while ((n = read(pipefd[0], buf, sizeof(buf))) > 0) {
         [outData appendBytes:buf length:(NSUInteger)n];
     }
+    while ((n = read(errfd[0], buf, sizeof(buf))) > 0) {
+        [errData appendBytes:buf length:(NSUInteger)n];
+    }
     close(pipefd[0]);
+    close(errfd[0]);
 
     int st = 0;
     waitpid(pid, &st, 0);
@@ -162,6 +177,10 @@ extern char **environ;
     if (outData.length > 0) {
         id json = [NSJSONSerialization JSONObjectWithData:outData options:0 error:nil];
         if ([json isKindOfClass:[NSDictionary class]]) return json;
+    }
+    NSString *errText = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
+    if (errText.length > 0) {
+        return @{@"ok": @NO, @"error": errText};
     }
     NSString *diag = WIFSIGNALED(st)
         ? [NSString stringWithFormat:@"Helper bị tín hiệu %d", WTERMSIG(st)]
@@ -511,7 +530,7 @@ extern char **environ;
     applyBtn.frame = CGRectMake(14, y, w - 28, 40);
     applyBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
     applyBtn.layer.cornerRadius = 10;
-    [applyBtn setTitle:@"Áp dụng Device & Mở lại TikTok" forState:UIControlStateNormal];
+    [applyBtn setTitle:@"Áp dụng Device & Xóa sạch TikTok + Safari" forState:UIControlStateNormal];
     [applyBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
     applyBtn.titleLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
     [applyBtn addTarget:self action:@selector(applyEditedDevice) forControlEvents:UIControlEventTouchUpInside];
@@ -847,15 +866,14 @@ extern char **environ;
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
     NSString *bundleID = self.selectedApp.bundleIdentifier;
 
-    [self setBusy:YES text:@"Đang áp dụng thiết bị & khởi động lại TikTok..."];
+    [self setBusy:YES text:@"Đang đổi thiết bị & xóa trắng TikTok + Safari..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSDictionary *res = [self runHelper:@[@"set-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @"", b64]];
+        NSDictionary *res = [self runHelper:@[@"set-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @"", b64, @"1"]];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             if ([res[@"ok"] boolValue]) {
                 [self updateHeaderAndFields];
-                [self closeMenu];
-                [self launchBundleID:bundleID];
+                [self showToast:@"Đã đổi thiết bị & xóa sạch TikTok + Safari! Tự mở TikTok nhé."];
             } else {
                 [self showToast:res[@"error"] ?: @"Lỗi áp dụng device"];
             }

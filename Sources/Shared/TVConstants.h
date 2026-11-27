@@ -17,6 +17,7 @@ static NSString *const kTVKeychainDBPath = @"/var/Keychains/keychain-2.db";
 
 static NSString *const kTVBackupManifestFile = @"manifest.json";
 static NSString *const kTVBackupDataArchive = @"data.tar.gz";
+static NSString *const kTVBackupSafariArchive = @"safari.tar.gz";
 static NSString *const kTVBackupAppGroupsDir = @"appgroups";
 static NSString *const kTVBackupKeychainFile = @"keychain.plist";
 static NSString *const kTVBackupDeviceProfileFile = @"device_profile.json";

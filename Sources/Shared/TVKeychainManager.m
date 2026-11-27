@@ -275,39 +275,51 @@
     }
 
     // Wipe existing items for the target app first so stale tokens don't conflict
-    [self wipeKeychainForApp:app discoveredGroups:discoveredGroups deletedCount:NULL error:nil];
+    @try {
+        [self wipeKeychainForApp:app discoveredGroups:discoveredGroups deletedCount:NULL error:nil];
+    } @catch (NSException *ex) {
+    }
 
     NSInteger restored = 0;
     for (NSDictionary *entry in items) {
         if (![entry isKindOfClass:[NSDictionary class]]) continue;
-        NSString *secClass = entry[@"__TVSecClass"] ?: (__bridge NSString *)kSecClassGenericPassword;
+        @try {
+            NSString *secClass = [entry[@"__TVSecClass"] isKindOfClass:[NSString class]]
+                ? entry[@"__TVSecClass"]
+                : (__bridge NSString *)kSecClassGenericPassword;
 
-        NSMutableDictionary *addDict = [entry mutableCopy];
-        [addDict removeObjectForKey:@"__TVSecClass"];
-        addDict[(__bridge id)kSecClass] = secClass;
+            NSMutableDictionary *addDict = [NSMutableDictionary dictionary];
+            [entry enumerateKeysAndObjectsUsingBlock:^(id key, id obj, BOOL *stop) {
+                if (![key isKindOfClass:[NSString class]] || [obj isKindOfClass:[NSNull class]]) return;
+                if ([key isEqualToString:@"__TVSecClass"] ||
+                    [key isEqualToString:@"cdat"] ||
+                    [key isEqualToString:@"mdat"] ||
+                    [key isEqualToString:@"sha1"] ||
+                    [key isEqualToString:@"tomb"] ||
+                    [key isEqualToString:@"sync"]) {
+                    return;
+                }
+                addDict[key] = obj;
+            }];
+            addDict[(__bridge id)kSecClass] = secClass;
 
-        // Remove attributes that cannot be set during SecItemAdd or might be readonly
-        [addDict removeObjectForKey:@"cdat"];
-        [addDict removeObjectForKey:@"mdat"];
-        [addDict removeObjectForKey:@"sha1"];
-        [addDict removeObjectForKey:@"tomb"];
-        [addDict removeObjectForKey:@"sync"];
+            OSStatus status = SecItemAdd((__bridge CFDictionaryRef)addDict, NULL);
+            if (status == errSecDuplicateItem) {
+                NSMutableDictionary *queryDict = [NSMutableDictionary dictionary];
+                queryDict[(__bridge id)kSecClass] = secClass;
+                if (addDict[(__bridge id)kSecAttrAccessGroup]) queryDict[(__bridge id)kSecAttrAccessGroup] = addDict[(__bridge id)kSecAttrAccessGroup];
+                if (addDict[(__bridge id)kSecAttrService]) queryDict[(__bridge id)kSecAttrService] = addDict[(__bridge id)kSecAttrService];
+                if (addDict[(__bridge id)kSecAttrAccount]) queryDict[(__bridge id)kSecAttrAccount] = addDict[(__bridge id)kSecAttrAccount];
 
-        OSStatus status = SecItemAdd((__bridge CFDictionaryRef)addDict, NULL);
-        if (status == errSecDuplicateItem) {
-            NSMutableDictionary *queryDict = [NSMutableDictionary dictionary];
-            queryDict[(__bridge id)kSecClass] = secClass;
-            if (addDict[(__bridge id)kSecAttrAccessGroup]) queryDict[(__bridge id)kSecAttrAccessGroup] = addDict[(__bridge id)kSecAttrAccessGroup];
-            if (addDict[(__bridge id)kSecAttrService]) queryDict[(__bridge id)kSecAttrService] = addDict[(__bridge id)kSecAttrService];
-            if (addDict[(__bridge id)kSecAttrAccount]) queryDict[(__bridge id)kSecAttrAccount] = addDict[(__bridge id)kSecAttrAccount];
+                NSMutableDictionary *updateDict = [addDict mutableCopy];
+                [updateDict removeObjectForKey:(__bridge id)kSecClass];
+                status = SecItemUpdate((__bridge CFDictionaryRef)queryDict, (__bridge CFDictionaryRef)updateDict);
+            }
 
-            NSMutableDictionary *updateDict = [addDict mutableCopy];
-            [updateDict removeObjectForKey:(__bridge id)kSecClass];
-            status = SecItemUpdate((__bridge CFDictionaryRef)queryDict, (__bridge CFDictionaryRef)updateDict);
-        }
-
-        if (status == errSecSuccess) {
-            restored++;
+            if (status == errSecSuccess) {
+                restored++;
+            }
+        } @catch (NSException *ex) {
         }
     }
 

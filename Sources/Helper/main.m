@@ -185,6 +185,17 @@ static BOOL ensureDirRecursive(NSString *dirPath, NSString **errOut) {
     return YES;
 }
 
+static const char *gHelperStage = "init";
+
+static void crashSignalHandler(int sig) {
+    char msg[128];
+    int len = snprintf(msg, sizeof(msg), "tikvault-helper crashed with signal %d at stage: %s\n", sig, gHelperStage ?: "unknown");
+    if (len > 0) {
+        write(STDERR_FILENO, msg, (size_t)len);
+    }
+    _exit(128 + sig);
+}
+
 static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSString *destDir, NSString **errOut) {
     if (![[NSFileManager defaultManager] fileExistsAtPath:inArchive]) {
         if (errOut) *errOut = [NSString stringWithFormat:@"Archive missing: %@", inArchive];
@@ -231,34 +242,65 @@ static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSStri
         return NO;
     }
 
-    char buf[32768];
-    int nRead = 0;
-    BOOL pipeBroken = NO;
-    while (!pipeBroken && (nRead = gzread(gz, buf, sizeof(buf))) > 0) {
-        ssize_t written = 0;
-        while (written < nRead) {
-            ssize_t w = write(inPipe[1], buf + written, (size_t)(nRead - written));
-            if (w < 0) {
-                if (errno == EINTR) continue;
-                pipeBroken = YES;
-                break;
+    char inBuf[32768];
+    int inLen = 0;
+    int inOff = 0;
+    BOOL writeOpen = YES;
+    BOOL errOpen = YES;
+    NSMutableData *errData = [NSMutableData data];
+    char errBuf[4096];
+
+    while (writeOpen || errOpen) {
+        struct pollfd fds[2];
+        fds[0].fd = writeOpen ? inPipe[1] : -1;
+        fds[0].events = POLLOUT;
+        fds[0].revents = 0;
+        fds[1].fd = errOpen ? errPipe[0] : -1;
+        fds[1].events = POLLIN;
+        fds[1].revents = 0;
+
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+
+        if (writeOpen && (fds[0].revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            close(inPipe[1]);
+            writeOpen = NO;
+        } else if (writeOpen && (fds[0].revents & POLLOUT)) {
+            if (inOff >= inLen) {
+                inLen = gzread(gz, inBuf, sizeof(inBuf));
+                inOff = 0;
+                if (inLen <= 0) {
+                    close(inPipe[1]);
+                    writeOpen = NO;
+                }
             }
-            if (w == 0) {
-                pipeBroken = YES;
-                break;
+            if (writeOpen && inOff < inLen) {
+                ssize_t w = write(inPipe[1], inBuf + inOff, (size_t)(inLen - inOff));
+                if (w > 0) {
+                    inOff += (int)w;
+                } else if (w < 0 && errno != EINTR) {
+                    close(inPipe[1]);
+                    writeOpen = NO;
+                }
             }
-            written += w;
+        }
+
+        if (errOpen && (fds[1].revents & (POLLIN | POLLHUP))) {
+            ssize_t en = read(errPipe[0], errBuf, sizeof(errBuf));
+            if (en > 0) {
+                [errData appendBytes:errBuf length:(NSUInteger)en];
+            } else {
+                close(errPipe[0]);
+                errOpen = NO;
+            }
         }
     }
-    close(inPipe[1]);
-    gzclose(gz);
 
-    NSMutableData *errData = [NSMutableData data];
-    ssize_t en = 0;
-    while ((en = read(errPipe[0], buf, sizeof(buf))) > 0) {
-        [errData appendBytes:buf length:(NSUInteger)en];
-    }
-    close(errPipe[0]);
+    if (writeOpen) close(inPipe[1]);
+    if (errOpen) close(errPipe[0]);
+    gzclose(gz);
 
     int status = 0;
     waitpid(pid, &status, 0);
@@ -1176,28 +1218,44 @@ static void syncGlobalAndSafariProfile(NSData *rawJson, BOOL applyToGlobal) {
     killProcessesMatchingPrefix(nil, @"Preferences");
 }
 
-static int cmdClearSafari(void) {
+static NSString *findSafariDataPath(void) {
+    NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
+    return dataMap[@"com.apple.mobilesafari"][@"path"];
+}
+
+static void wipeSafariDataInternal(BOOL preserveProfile) {
     killProcessesMatchingPrefix(nil, @"MobileSafari");
     killProcessesMatchingPrefix(nil, @"SafariViewService");
 
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
-    NSString *safariData = dataMap[@"com.apple.mobilesafari"][@"path"];
-    if (safariData.length > 0) {
-        NSArray<NSString *> *wipeDirs = @[
-            [safariData stringByAppendingPathComponent:@"Library/Cookies"],
-            [safariData stringByAppendingPathComponent:@"Library/WebKit"],
-            [safariData stringByAppendingPathComponent:@"Library/Caches"],
-            [safariData stringByAppendingPathComponent:@"tmp"]
-        ];
-        for (NSString *dir in wipeDirs) {
-            if ([fm fileExistsAtPath:dir]) {
-                [fm removeItemAtPath:dir error:nil];
-                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-                lchown(dir.fileSystemRepresentation, 501, 501);
-            }
+    NSString *safariData = findSafariDataPath();
+    if (safariData.length > 0 && [fm fileExistsAtPath:safariData]) {
+        NSData *savedProfile = nil;
+        NSString *safariProfilePath = [safariData stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
+        if (preserveProfile) {
+            savedProfile = [NSData dataWithContentsOfFile:safariProfilePath];
+        }
+
+        // Full wipe of Safari container (preserving only MCM metadata)
+        wipeContainerPreservingMetadata(safariData, nil);
+        ensureDefaultContainerDirs(safariData);
+        NSString *safariLib = [safariData stringByAppendingPathComponent:@"Library/Safari"];
+        [fm createDirectoryAtPath:safariLib withIntermediateDirectories:YES attributes:nil error:nil];
+        chownRecursive(safariData, 501, 501);
+
+        if (savedProfile) {
+            NSString *prefsDir = [safariProfilePath stringByDeletingLastPathComponent];
+            [fm createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
+            [savedProfile writeToFile:safariProfilePath atomically:YES];
+            lchown(prefsDir.fileSystemRepresentation, 501, 501);
+            lchown(safariProfilePath.fileSystemRepresentation, 501, 501);
+            chmod(safariProfilePath.fileSystemRepresentation, 0644);
         }
     }
+}
+
+static int cmdClearSafari(void) {
+    wipeSafariDataInternal(YES);
     printJSON(@{@"ok": @YES});
     return 0;
 }
@@ -1224,14 +1282,15 @@ static int cmdGetDevice(int argc, const char *argv[]) {
 }
 
 static int cmdSetDevice(int argc, const char *argv[]) {
-    // Args: set-device <dataPath> <bundlePath> <base64Json>
+    // Args: set-device <dataPath> <bundlePath> <base64Json> [wipeData=1|0]
     if (argc < 5) {
-        printJSON(@{@"ok": @NO, @"error": @"Usage: set-device <dataPath> <bundlePath> <base64Json>"});
+        printJSON(@{@"ok": @NO, @"error": @"Usage: set-device <dataPath> <bundlePath> <base64Json> [wipeData]"});
         return 1;
     }
     NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
     NSString *bundlePath = [NSString stringWithUTF8String:argv[3]];
     NSString *b64 = [NSString stringWithUTF8String:argv[4]];
+    BOOL shouldWipe = (argc >= 6) ? (atoi(argv[5]) != 0) : YES;
 
     NSData *rawJson = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
     if (!rawJson) {
@@ -1239,6 +1298,37 @@ static int cmdSetDevice(int argc, const char *argv[]) {
         return 1;
     }
 
+    gHelperStage = "set-device:kill-target";
+    if (bundlePath.length > 0) {
+        killProcessesMatchingPrefix(bundlePath, nil);
+    }
+
+    TVAppModel *matchedApp = nil;
+    if (shouldWipe) {
+        gHelperStage = "set-device:wipe-target";
+        NSArray<TVAppModel *> *apps = buildScannedApps(NO);
+        for (TVAppModel *a in apps) {
+            if ([a.dataContainerPath isEqualToString:dataPath] || (bundlePath.length > 0 && [a.bundlePath isEqualToString:bundlePath])) {
+                matchedApp = a;
+                break;
+            }
+        }
+
+        if (dataPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:dataPath]) {
+            wipeContainerPreservingMetadata(dataPath, nil);
+            ensureDefaultContainerDirs(dataPath);
+            chownRecursive(dataPath, 501, 501);
+        }
+        for (TVAppGroupInfo *g in matchedApp.appGroups) {
+            if (g.containerPath.length > 0 && [[NSFileManager defaultManager] fileExistsAtPath:g.containerPath]) {
+                wipeContainerPreservingMetadata(g.containerPath, nil);
+                chownRecursive(g.containerPath, 501, 501);
+            }
+        }
+        wipeSafariDataInternal(NO);
+    }
+
+    gHelperStage = "set-device:write-profile";
     NSString *prefsDir = [dataPath stringByAppendingPathComponent:@"Library/Preferences"];
     [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *dest = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
@@ -1251,15 +1341,22 @@ static int cmdSetDevice(int argc, const char *argv[]) {
     lchown(dest.fileSystemRepresentation, 501, 501);
     chmod(dest.fileSystemRepresentation, 0644);
 
-    if (bundlePath.length > 0) {
-        killProcessesMatchingPrefix(bundlePath, nil);
-    }
-
     NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:rawJson options:0 error:nil];
     TVDeviceProfile *profile = [TVDeviceProfile fromDictionary:parsed];
     syncGlobalAndSafariProfile(rawJson, profile ? profile.applyToGlobalSystem : YES);
 
-    printJSON(@{@"ok": @YES});
+    if (shouldWipe && matchedApp) {
+        gHelperStage = "set-device:wipe-keychain";
+        NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
+        for (TVAppGroupInfo *g in matchedApp.appGroups) [extraTerms addObject:g.groupIdentifier];
+        NSArray<NSString *> *discoveredGroups = queryKeychainGroups(matchedApp.bundleIdentifier, extraTerms);
+        refreshPreferencesDaemon();
+        setgid(501);
+        setuid(501);
+        [TVKeychainManager wipeKeychainForApp:matchedApp discoveredGroups:discoveredGroups deletedCount:NULL error:nil];
+    }
+
+    printJSON(@{@"ok": @YES, @"wiped": @(shouldWipe)});
     return 0;
 }
 
@@ -1369,6 +1466,15 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
         }
     }
 
+    // 2.5) Archive Safari Data Container alongside TikTok
+    killProcessesMatchingPrefix(nil, @"MobileSafari");
+    killProcessesMatchingPrefix(nil, @"SafariViewService");
+    NSString *safariData = findSafariDataPath();
+    if (safariData.length > 0 && [fm fileExistsAtPath:safariData]) {
+        NSString *safariArchive = [outDir stringByAppendingPathComponent:kTVBackupSafariArchive];
+        archiveDirectoryReliable(tarBin, safariData, safariArchive, includeCaches, nil);
+    }
+
     // 3) Snapshot Device Profile attached to this app
     TVDeviceProfile *devProfile = nil;
     NSString *devSrc = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
@@ -1455,8 +1561,10 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         return 1;
     }
 
+    gHelperStage = "quick-restore:kill";
     killProcessesMatchingPrefix(app.bundlePath, nil);
 
+    gHelperStage = "quick-restore:extract-data";
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dataArchive = [backupDir stringByAppendingPathComponent:kTVBackupDataArchive];
     if ([fm fileExistsAtPath:dataArchive]) {
@@ -1470,6 +1578,7 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         chownRecursive(app.dataContainerPath, 501, 501);
     }
 
+    gHelperStage = "quick-restore:extract-groups";
     NSString *groupsDir = [backupDir stringByAppendingPathComponent:kTVBackupAppGroupsDir];
     for (TVAppGroupInfo *g in app.appGroups) {
         NSString *gArchive = [groupsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(g.groupIdentifier)]];
@@ -1480,6 +1589,20 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         }
     }
 
+    gHelperStage = "quick-restore:extract-safari";
+    NSString *safariArchive = [backupDir stringByAppendingPathComponent:kTVBackupSafariArchive];
+    NSString *safariData = findSafariDataPath();
+    if (safariData.length > 0 && [fm fileExistsAtPath:safariArchive]) {
+        killProcessesMatchingPrefix(nil, @"MobileSafari");
+        killProcessesMatchingPrefix(nil, @"SafariViewService");
+        wipeContainerPreservingMetadata(safariData, nil);
+        if (extractArchiveReliable(tarBin, safariArchive, safariData, nil)) {
+            ensureDefaultContainerDirs(safariData);
+            chownRecursive(safariData, 501, 501);
+        }
+    }
+
+    gHelperStage = "quick-restore:device-profile";
     // Restore device profile associated with this backup (or clear if backup was from unspoofed device)
     NSString *targetDevPath = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
     NSString *bakDevPath = [backupDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile];
@@ -1500,15 +1623,18 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         syncGlobalAndSafariProfile(nil, NO);
     }
 
+    gHelperStage = "quick-restore:keychain-query";
     NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
     for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
     NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
 
     refreshPreferencesDaemon();
 
+    gHelperStage = "quick-restore:drop-uid";
     setgid(501);
     setuid(501);
 
+    gHelperStage = "quick-restore:keychain-restore";
     NSInteger restoredKC = 0;
     [TVKeychainManager restoreKeychainFromFile:[backupDir stringByAppendingPathComponent:kTVBackupKeychainFile]
                                         forApp:app
@@ -1516,6 +1642,7 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
                                  restoredCount:&restoredKC
                                          error:nil];
 
+    gHelperStage = "quick-restore:done";
     printJSON(@{
         @"ok": @YES,
         @"bundleIdentifier": app.bundleIdentifier,
@@ -1548,6 +1675,7 @@ static int cmdQuickWipe(int argc, const char *argv[]) {
             chownRecursive(g.containerPath, 501, 501);
         }
     }
+    wipeSafariDataInternal(YES);
 
     NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
     for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
@@ -1566,51 +1694,62 @@ static int cmdQuickWipe(int argc, const char *argv[]) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
+        signal(SIGABRT, crashSignalHandler);
+        signal(SIGSEGV, crashSignalHandler);
+        signal(SIGBUS, crashSignalHandler);
         setuid(0);
         setgid(0);
 
-        if (argc < 2) {
-            printJSON(@{@"ok": @NO, @"error": @"No command specified"});
-            return 1;
-        }
+        @try {
+            if (argc < 2) {
+                printJSON(@{@"ok": @NO, @"error": @"No command specified"});
+                return 1;
+            }
 
-        NSString *cmd = [NSString stringWithUTF8String:argv[1]];
-        if ([cmd isEqualToString:@"scan"]) {
-            return cmdScan(argc, argv);
-        } else if ([cmd isEqualToString:@"keychain-groups"]) {
-            return cmdKeychainGroups(argc, argv);
-        } else if ([cmd isEqualToString:@"backup"]) {
-            return cmdBackup(argc, argv);
-        } else if ([cmd isEqualToString:@"restore"]) {
-            return cmdRestore(argc, argv);
-        } else if ([cmd isEqualToString:@"wipe"]) {
-            return cmdWipe(argc, argv);
-        } else if ([cmd isEqualToString:@"kill"]) {
-            return cmdKill(argc, argv);
-        } else if ([cmd isEqualToString:@"fix-perms"]) {
-            return cmdFixPerms(argc, argv);
-        } else if ([cmd isEqualToString:@"pack"]) {
-            return cmdPack(argc, argv);
-        } else if ([cmd isEqualToString:@"unpack"]) {
-            return cmdUnpack(argc, argv);
-        } else if ([cmd isEqualToString:@"get-device"]) {
-            return cmdGetDevice(argc, argv);
-        } else if ([cmd isEqualToString:@"set-device"]) {
-            return cmdSetDevice(argc, argv);
-        } else if ([cmd isEqualToString:@"clear-device"]) {
-            return cmdClearDevice(argc, argv);
-        } else if ([cmd isEqualToString:@"list-backups"]) {
-            return cmdListBackups(argc, argv);
-        } else if ([cmd isEqualToString:@"quick-backup"]) {
-            return cmdQuickBackup(argc, argv);
-        } else if ([cmd isEqualToString:@"quick-restore"]) {
-            return cmdQuickRestore(argc, argv);
-        } else if ([cmd isEqualToString:@"quick-wipe"]) {
-            return cmdQuickWipe(argc, argv);
-        } else if ([cmd isEqualToString:@"clear-safari"]) {
-            return cmdClearSafari();
-        } else {
-            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
+            NSString *cmd = [NSString stringWithUTF8String:argv[1]];
+            if ([cmd isEqualToString:@"scan"]) {
+                return cmdScan(argc, argv);
+            } else if ([cmd isEqualToString:@"keychain-groups"]) {
+                return cmdKeychainGroups(argc, argv);
+            } else if ([cmd isEqualToString:@"backup"]) {
+                return cmdBackup(argc, argv);
+            } else if ([cmd isEqualToString:@"restore"]) {
+                return cmdRestore(argc, argv);
+            } else if ([cmd isEqualToString:@"wipe"]) {
+                return cmdWipe(argc, argv);
+            } else if ([cmd isEqualToString:@"kill"]) {
+                return cmdKill(argc, argv);
+            } else if ([cmd isEqualToString:@"fix-perms"]) {
+                return cmdFixPerms(argc, argv);
+            } else if ([cmd isEqualToString:@"pack"]) {
+                return cmdPack(argc, argv);
+            } else if ([cmd isEqualToString:@"unpack"]) {
+                return cmdUnpack(argc, argv);
+            } else if ([cmd isEqualToString:@"get-device"]) {
+                return cmdGetDevice(argc, argv);
+            } else if ([cmd isEqualToString:@"set-device"]) {
+                return cmdSetDevice(argc, argv);
+            } else if ([cmd isEqualToString:@"clear-device"]) {
+                return cmdClearDevice(argc, argv);
+            } else if ([cmd isEqualToString:@"list-backups"]) {
+                return cmdListBackups(argc, argv);
+            } else if ([cmd isEqualToString:@"quick-backup"]) {
+                return cmdQuickBackup(argc, argv);
+            } else if ([cmd isEqualToString:@"quick-restore"]) {
+                return cmdQuickRestore(argc, argv);
+            } else if ([cmd isEqualToString:@"quick-wipe"]) {
+                return cmdQuickWipe(argc, argv);
+            } else if ([cmd isEqualToString:@"clear-safari"]) {
+                return cmdClearSafari();
+            } else {
+                printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
+                return 1;
+            }
+        } @catch (NSException *ex) {
+            printJSON(@{
+                @"ok": @NO,
+                @"error": [NSString stringWithFormat:@"Exception [%s]: %@ - %@", gHelperStage, ex.name ?: @"", ex.reason ?: @""]
+            });
             return 1;
         }
     }

@@ -291,7 +291,7 @@ extern char **environ;
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[profile toDictionary] options:NSJSONWritingPrettyPrinted error:error];
     if (!jsonData) return NO;
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
-    NSDictionary *res = [self runHelperWithArguments:@[@"set-device", app.dataContainerPath, app.bundlePath ?: @"", b64] error:error];
+    NSDictionary *res = [self runHelperWithArguments:@[@"set-device", app.dataContainerPath, app.bundlePath ?: @"", b64, @"1"] error:error];
     return [res[@"ok"] boolValue];
 }
 
