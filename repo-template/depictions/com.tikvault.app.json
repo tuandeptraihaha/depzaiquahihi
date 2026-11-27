@@ -10,13 +10,13 @@
       "views": [
         {
           "class": "DepictionSubheaderView",
-          "title": "TikVault — Backup & Restore TikTok",
+          "title": "AT - TEAM MASTER CHANGER IOS",
           "useBoldText": true,
           "useBottomMargin": false
         },
         {
           "class": "DepictionMarkdownView",
-          "markdown": "Công cụ **Backup & Restore** chuyên dụng cho TikTok trên iOS Jailbreak (hỗ trợ **RootHide** `iphoneos-arm64e`, **Rootless** `iphoneos-arm64` và **Rootful** `iphoneos-arm`).\n\n### Tính năng chính\n- **Tự động quét** mọi ứng dụng TikTok và các bản clone đang cài trên máy.\n- **Sao lưu trọn vẹn**: App Data Container, App Group Containers và Keychain.\n- **Khôi phục nhanh**: Tự đóng TikTok, phục hồi dữ liệu, cấp lại quyền `mobile:mobile`, làm mới `cfprefsd` và mở lại app.\n- **Xóa trắng (Wipe)**: Dọn sạch phiên đăng nhập hiện tại để đăng nhập tài khoản mới.\n- **Xuất / Nhập file `.tvbak`**: Chia sẻ bản sao lưu qua Tệp / AirDrop / Telegram."
+          "markdown": "Công cụ **AT - TEAM MASTER CHANGER IOS** — Backup & Restore TikTok gắn liền thiết bị và Change Device toàn diện (hỗ trợ **RootHide** `iphoneos-arm64e`, **Rootless** `iphoneos-arm64` và **Rootful** `iphoneos-arm`).\n\n### Tính năng chính\n- **Nút nổi cạnh màn hình (`AT`)**: Kéo lên/xuống, mở menu nhanh ở mọi màn hình.\n- **Change Device full dòng iPhone**: Đổi dòng máy, iOS, Kiểu máy, Số Sê-ri, IMEI, IDFV/IDFA đồng bộ cả **TikTok**, **Safari** (`User-Agent` & cookie) và **Cài đặt → Giới thiệu**.\n- **Backup & Restore gắn liền Device**: Lưu trọn App Data, App Groups, Keychain và Device Profile của từng mục; Restore mục nào thì khôi phục đúng Device và dữ liệu của mục đó."
         },
         {
           "class": "DepictionSeparatorView"
@@ -24,7 +24,7 @@
         {
           "class": "DepictionTableTextView",
           "title": "Phiên bản",
-          "text": "1.0.0"
+          "text": "1.1.0"
         },
         {
           "class": "DepictionTableTextView",

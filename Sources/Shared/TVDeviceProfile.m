@@ -146,6 +146,7 @@
 
     TVDeviceProfile *profile = [[TVDeviceProfile alloc] init];
     profile.spoofEnabled = YES;
+    profile.applyToGlobalSystem = YES;
     profile.marketingName = chosenDevice.marketingName;
     profile.hardwareMachine = chosenDevice.hardwareMachine;
     profile.hardwareModel = chosenDevice.hardwareModel;
@@ -163,6 +164,7 @@
 - (NSDictionary *)toDictionary {
     return @{
         @"spoofEnabled": @(self.spoofEnabled),
+        @"applyToGlobalSystem": @(self.applyToGlobalSystem),
         @"marketingName": self.marketingName ?: @"",
         @"hardwareMachine": self.hardwareMachine ?: @"",
         @"hardwareModel": self.hardwareModel ?: @"",
@@ -181,6 +183,7 @@
     if (![dict isKindOfClass:[NSDictionary class]]) return nil;
     TVDeviceProfile *p = [[TVDeviceProfile alloc] init];
     p.spoofEnabled = dict[@"spoofEnabled"] ? [dict[@"spoofEnabled"] boolValue] : YES;
+    p.applyToGlobalSystem = dict[@"applyToGlobalSystem"] ? [dict[@"applyToGlobalSystem"] boolValue] : YES;
     p.marketingName = [dict[@"marketingName"] isKindOfClass:[NSString class]] ? dict[@"marketingName"] : @"iPhone";
     p.hardwareMachine = [dict[@"hardwareMachine"] isKindOfClass:[NSString class]] ? dict[@"hardwareMachine"] : @"";
     p.hardwareModel = [dict[@"hardwareModel"] isKindOfClass:[NSString class]] ? dict[@"hardwareModel"] : @"";

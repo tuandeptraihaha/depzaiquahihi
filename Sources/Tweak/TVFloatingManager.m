@@ -51,6 +51,7 @@ extern char **environ;
 @property (nonatomic, strong) UITextField *serialField;
 @property (nonatomic, strong) UITextField *imeiField;
 @property (nonatomic, strong) UITextField *deviceNameField;
+@property (nonatomic, strong) UISwitch *globalSpoofSwitch;
 // Tab 2: Backup
 @property (nonatomic, strong) UIView *backupPaneView;
 @property (nonatomic, strong) UITextField *backupNameField;
@@ -250,7 +251,7 @@ extern char **environ;
     pill.layer.shadowOffset = CGSizeMake(0, 3);
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:pill.bounds];
-    lbl.text = @"TV";
+    lbl.text = @"AT";
     lbl.textAlignment = NSTextAlignmentCenter;
     lbl.font = [UIFont systemFontOfSize:16 weight:UIFontWeightHeavy];
     lbl.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
@@ -316,9 +317,11 @@ extern char **environ;
     [backdrop addSubview:card];
 
     // Header
-    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, cardW - 70, 24)];
-    titleLbl.text = @"TikVault Quick Menu";
-    titleLbl.font = [UIFont systemFontOfSize:17 weight:UIFontWeightBold];
+    UILabel *titleLbl = [[UILabel alloc] initWithFrame:CGRectMake(16, 12, cardW - 64, 24)];
+    titleLbl.text = @"AT - TEAM MASTER CHANGER IOS";
+    titleLbl.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    titleLbl.adjustsFontSizeToFitWidth = YES;
+    titleLbl.minimumScaleFactor = 0.7;
     titleLbl.textColor = [UIColor whiteColor];
     [card addSubview:titleLbl];
 
@@ -482,7 +485,18 @@ extern char **environ;
     // Device Name
     self.deviceNameField = [self makeFieldWithFrame:CGRectMake(14, y, w - 28, 34) placeholder:@"Tên thiết bị (VD: iPhone)"];
     [sv addSubview:self.deviceNameField];
-    y += 44;
+    y += 40;
+
+    // Global Safari + Settings About toggle
+    UILabel *gLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y + 4, w - 85, 24)];
+    gLbl.text = @"Đổi cả Safari & Cài đặt (Giới thiệu)";
+    gLbl.font = [UIFont systemFontOfSize:12 weight:UIFontWeightMedium];
+    gLbl.textColor = [UIColor whiteColor];
+    [sv addSubview:gLbl];
+    self.globalSpoofSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(w - 65, y, 51, 31)];
+    self.globalSpoofSwitch.on = YES;
+    [sv addSubview:self.globalSpoofSwitch];
+    y += 40;
 
     UIButton *applyBtn = [UIButton buttonWithType:UIButtonTypeSystem];
     applyBtn.frame = CGRectMake(14, y, w - 28, 40);
@@ -565,11 +579,21 @@ extern char **environ;
     wipeBtn.frame = CGRectMake(14, 238, w - 28, 36);
     wipeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     wipeBtn.layer.cornerRadius = 10;
-    [wipeBtn setTitle:@"🗑 Xóa trắng TikTok (Wipe để reg/login acc mới)" forState:UIControlStateNormal];
+    [wipeBtn setTitle:@"🗑 Xóa trắng TikTok (Wipe để login acc mới)" forState:UIControlStateNormal];
     [wipeBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0] forState:UIControlStateNormal];
     wipeBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
     [wipeBtn addTarget:self action:@selector(performQuickWipe) forControlEvents:UIControlEventTouchUpInside];
     [v addSubview:wipeBtn];
+
+    UIButton *safariBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    safariBtn.frame = CGRectMake(14, 282, w - 28, 34);
+    safariBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    safariBtn.layer.cornerRadius = 10;
+    [safariBtn setTitle:@"🌐 Xóa Cookie & WebKit Safari" forState:UIControlStateNormal];
+    [safariBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.75 blue:0.25 alpha:1.0] forState:UIControlStateNormal];
+    safariBtn.titleLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
+    [safariBtn addTarget:self action:@selector(performClearSafari) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:safariBtn];
 
     [self.contentContainer addSubview:v];
     self.backupPaneView = v;
@@ -738,6 +762,7 @@ extern char **environ;
     self.serialField.text = self.editingProfile.serialNumber;
     self.imeiField.text = self.editingProfile.imei;
     self.deviceNameField.text = self.editingProfile.deviceName;
+    self.globalSpoofSwitch.on = self.editingProfile.applyToGlobalSystem;
 }
 
 - (void)randomizeFullDevice {
@@ -797,6 +822,7 @@ extern char **environ;
     }
     [self.menuCard endEditing:YES];
     self.editingProfile.spoofEnabled = YES;
+    self.editingProfile.applyToGlobalSystem = self.globalSpoofSwitch.isOn;
     self.editingProfile.modelNumber = self.modelNumField.text ?: @"";
     self.editingProfile.serialNumber = self.serialField.text ?: @"";
     self.editingProfile.imei = self.imeiField.text ?: @"";
@@ -884,6 +910,21 @@ extern char **environ;
                 [self launchBundleID:bundleID];
             } else {
                 [self showToast:res[@"error"] ?: @"Wipe thất bại"];
+            }
+        });
+    });
+}
+
+- (void)performClearSafari {
+    [self setBusy:YES text:@"Đang xóa Cookie & Cache Safari..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSDictionary *res = [self runHelper:@[@"clear-safari"]];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            if ([res[@"ok"] boolValue]) {
+                [self showToast:@"Đã xóa Cookie & WebKit Safari!"];
+            } else {
+                [self showToast:res[@"error"] ?: @"Lỗi xóa Safari"];
             }
         });
     });

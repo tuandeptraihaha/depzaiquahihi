@@ -25,7 +25,7 @@
 @implementation TVAppScanner
 
 + (NSArray<TVAppModel *> *)scanInstalledApps:(BOOL)includeNonTikTokApps error:(NSError **)error {
-    NSDictionary *res = [TVBackupController runHelperWithArguments:@[@"scan"] error:error];
+    NSDictionary *res = [TVBackupController runHelperWithArguments:@[@"scan", includeNonTikTokApps ? @"1" : @"0"] error:error];
     if (!res || ![res[@"ok"] boolValue]) {
         return @[];
     }
@@ -35,54 +35,10 @@
         return @[];
     }
 
-    // Also inspect LSApplicationWorkspace to enrich any missing App Groups / container URLs
-    NSMutableDictionary<NSString *, id> *proxyMap = [NSMutableDictionary dictionary];
-    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (wsClass && [wsClass respondsToSelector:@selector(defaultWorkspace)]) {
-        id ws = [wsClass performSelector:@selector(defaultWorkspace)];
-        if (ws && [ws respondsToSelector:@selector(allApplications)]) {
-            NSArray *proxies = [ws performSelector:@selector(allApplications)];
-            for (id proxy in proxies) {
-                if ([proxy respondsToSelector:@selector(applicationIdentifier)]) {
-                    NSString *bid = [proxy performSelector:@selector(applicationIdentifier)];
-                    if ([bid isKindOfClass:[NSString class]] && bid.length > 0) {
-                        proxyMap[bid] = proxy;
-                    }
-                }
-            }
-        }
-    }
-
     NSMutableArray<TVAppModel *> *apps = [NSMutableArray array];
     for (NSDictionary *dict in rawApps) {
         TVAppModel *model = [TVAppModel fromDictionary:dict];
         if (!model) continue;
-
-        id proxy = proxyMap[model.bundleIdentifier];
-        if (proxy) {
-            if ([proxy respondsToSelector:@selector(localizedName)]) {
-                NSString *locName = [proxy performSelector:@selector(localizedName)];
-                if ([locName isKindOfClass:[NSString class]] && locName.length > 0) {
-                    model.displayName = locName;
-                }
-            }
-            if (model.appGroups.count == 0 && [proxy respondsToSelector:@selector(groupContainerURLs)]) {
-                NSDictionary *urls = [proxy performSelector:@selector(groupContainerURLs)];
-                if ([urls isKindOfClass:[NSDictionary class]] && urls.count > 0) {
-                    NSMutableArray<TVAppGroupInfo *> *enriched = [NSMutableArray array];
-                    [urls enumerateKeysAndObjectsUsingBlock:^(NSString *gid, NSURL *url, BOOL *stop) {
-                        if ([gid isKindOfClass:[NSString class]] && [url isKindOfClass:[NSURL class]]) {
-                            TVAppGroupInfo *info = [[TVAppGroupInfo alloc] init];
-                            info.groupIdentifier = gid;
-                            info.containerPath = url.path;
-                            info.containerUUID = url.path.lastPathComponent ?: @"";
-                            [enriched addObject:info];
-                        }
-                    }];
-                    model.appGroups = enriched;
-                }
-            }
-        }
 
         if (includeNonTikTokApps || model.isTikTokVariant) {
             [apps addObject:model];

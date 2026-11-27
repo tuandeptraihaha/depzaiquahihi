@@ -29,7 +29,15 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"TikVault";
+    self.title = @"AT - TEAM MASTER CHANGER IOS";
+
+    UILabel *navTitle = [[UILabel alloc] init];
+    navTitle.text = @"AT - TEAM MASTER CHANGER IOS";
+    navTitle.font = [UIFont systemFontOfSize:15 weight:UIFontWeightBold];
+    navTitle.adjustsFontSizeToFitWidth = YES;
+    navTitle.minimumScaleFactor = 0.65;
+    navTitle.textAlignment = NSTextAlignmentCenter;
+    self.navigationItem.titleView = navTitle;
 
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:@"Nhập file"
                                                                              style:UIBarButtonItemStylePlain
@@ -120,31 +128,29 @@
 - (void)refreshAll {
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *scanErr = nil;
-        NSArray<TVAppModel *> *apps = [TVAppScanner scanInstalledApps:NO error:&scanErr];
+        BOOL keepAllScan = (self.selectedApp != nil && !self.selectedApp.isTikTokVariant);
+        NSArray<TVAppModel *> *apps = [TVAppScanner scanInstalledApps:keepAllScan error:&scanErr];
 
-        TVAppModel *nextSelected = self.selectedApp;
-        if (nextSelected) {
-            // Re-fetch updated container UUIDs/paths for the currently selected bundleID
-            NSArray<TVAppModel *> *allApps = [TVAppScanner scanInstalledApps:YES error:nil];
-            TVAppModel *updated = nil;
-            for (TVAppModel *a in allApps) {
-                if ([a.bundleIdentifier isEqualToString:nextSelected.bundleIdentifier]) {
-                    updated = a;
+        TVAppModel *nextSelected = nil;
+        NSString *wantBundle = self.selectedApp.bundleIdentifier ?: [TVBackupController loadSelectedBundleID];
+        if (wantBundle.length > 0) {
+            for (TVAppModel *a in apps) {
+                if ([a.bundleIdentifier isEqualToString:wantBundle]) {
+                    nextSelected = a;
                     break;
                 }
             }
-            nextSelected = updated ?: apps.firstObject;
-        } else {
-            // Prefer official TikTok Global if present, otherwise first TikTok variant
+        }
+        if (!nextSelected) {
             for (TVAppModel *a in apps) {
                 if ([a.bundleIdentifier isEqualToString:@"com.zhiliaoapp.musically"]) {
                     nextSelected = a;
                     break;
                 }
             }
-            if (!nextSelected) {
-                nextSelected = apps.firstObject;
-            }
+        }
+        if (!nextSelected) {
+            nextSelected = apps.firstObject;
         }
 
         NSString *filterBundle = self.showAllBackups ? nil : nextSelected.bundleIdentifier;
@@ -273,6 +279,22 @@
     if (![TVAppScanner launchAppWithBundleIdentifier:self.selectedApp.bundleIdentifier]) {
         [self showAlertTitle:@"Không mở được app" message:@"Hãy mở TikTok trực tiếp từ màn hình chính."];
     }
+}
+
+- (void)clearSafariTapped {
+    [self setLoading:YES message:@"Đang xóa Cookie & Cache Safari..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSError *err = nil;
+        BOOL ok = [TVBackupController clearSafariData:&err];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setLoading:NO message:nil];
+            if (ok) {
+                [self showAlertTitle:@"Đã xóa dữ liệu Safari" message:@"Cookie, WebKit & Cache của Safari đã được dọn sạch."];
+            } else {
+                [self showAlertTitle:@"Lỗi" message:err.localizedDescription ?: @"Không thể xóa dữ liệu Safari."];
+            }
+        });
+    });
 }
 
 - (void)wipeSelectedAppTapped {
@@ -422,7 +444,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 4;
+    if (section == 1) return 5;
     return MAX(1, (NSInteger)self.backups.count);
 }
 
@@ -495,6 +517,9 @@
         } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Mở TikTok";
             cell.textLabel.textColor = [UIColor systemGreenColor];
+        } else if (indexPath.row == 3) {
+            cell.textLabel.text = @"Xóa Cookie & WebKit Safari";
+            cell.textLabel.textColor = [UIColor systemOrangeColor];
         } else {
             cell.textLabel.text = @"Xóa trắng dữ liệu app (Wipe)";
             cell.textLabel.textColor = [UIColor systemRedColor];
@@ -550,6 +575,7 @@
         if (indexPath.row == 0) [self createBackupTapped];
         else if (indexPath.row == 1) [self openDeviceChangerTapped];
         else if (indexPath.row == 2) [self launchSelectedAppTapped];
+        else if (indexPath.row == 3) [self clearSafariTapped];
         else [self wipeSelectedAppTapped];
     } else if (indexPath.section == 2 && self.backups.count > 0) {
         [self presentBackupActionsForIndexPath:indexPath];

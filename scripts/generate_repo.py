@@ -66,14 +66,14 @@ def build_packages_index(debs_dir: str, out_debs_dir: str, base_url: str) -> str
 def write_release(out_dir: str, index_files: List[Tuple[str, bytes]]) -> None:
     now_rfc = email.utils.formatdate(usegmt=True)
     lines = [
-        "Origin: TikVault Repo",
-        "Label: TikVault",
+        "Origin: AT - TEAM MASTER CHANGER IOS",
+        "Label: AT - TEAM MASTER CHANGER IOS",
         "Suite: stable",
         "Version: 1.0",
         "Codename: ios",
         "Architectures: iphoneos-arm iphoneos-arm64 iphoneos-arm64e",
         "Components: main",
-        "Description: Kho cài đặt TikVault - Backup & Restore TikTok cho iOS Jailbreak (Rootful, Rootless & RootHide).",
+        "Description: Kho cài đặt AT - TEAM MASTER CHANGER IOS (Rootful, Rootless & RootHide).",
         f"Date: {now_rfc}",
     ]
 

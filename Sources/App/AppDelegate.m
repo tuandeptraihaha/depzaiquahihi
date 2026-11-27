@@ -7,9 +7,7 @@
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
     TVMainViewController *mainVC = [[TVMainViewController alloc] init];
     UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:mainVC];
-    if (@available(iOS 11.0, *)) {
-        nav.navigationBar.prefersLargeTitles = YES;
-    }
+    nav.navigationBar.prefersLargeTitles = NO;
     self.window.rootViewController = nav;
     [self.window makeKeyAndVisible];
     return YES;

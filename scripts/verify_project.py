@@ -150,7 +150,7 @@ def verify_repo_generator() -> None:
         assert gz_packages == packages
 
         release = open(os.path.join(out, "Release"), "r", encoding="utf-8").read()
-        assert "Origin: TikVault Repo" in release
+        assert "Origin: AT - TEAM MASTER CHANGER IOS" in release
         assert "iphoneos-arm64e" in release
         assert "SHA256:" in release
 

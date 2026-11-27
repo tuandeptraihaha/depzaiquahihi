@@ -19,6 +19,6 @@ TikVaultTweak_FILES = \
 	../Shared/TVDeviceProfile.m
 
 TikVaultTweak_CFLAGS = -fobjc-arc -I../Shared -ISources/Shared -Wno-deprecated-declarations
-TikVaultTweak_FRAMEWORKS = UIKit Foundation AdSupport
+TikVaultTweak_FRAMEWORKS = UIKit Foundation AdSupport WebKit
 
 include $(THEOS_MAKE_PATH)/tweak.mk

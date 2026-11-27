@@ -169,6 +169,17 @@ extern char **environ;
 }
 
 + (NSArray<TVBackupModel *> *)listBackupsForBundleID:(nullable NSString *)bundleIdentifier {
+    NSDictionary *res = [self runHelperWithArguments:@[@"list-backups", bundleIdentifier ?: @""] error:nil];
+    if ([res[@"ok"] boolValue] && [res[@"backups"] isKindOfClass:[NSArray class]]) {
+        NSMutableArray<TVBackupModel *> *list = [NSMutableArray array];
+        for (NSDictionary *bd in res[@"backups"]) {
+            NSString *bid = bd[@"backupID"] ?: @"";
+            TVBackupModel *m = [TVBackupModel fromDictionary:bd directoryPath:[kTVBackupsRootDir stringByAppendingPathComponent:bid]];
+            if (m) [list addObject:m];
+        }
+        return list;
+    }
+
     NSFileManager *fm = [NSFileManager defaultManager];
     if (![fm fileExistsAtPath:kTVBackupsRootDir]) {
         return @[];
@@ -221,79 +232,22 @@ extern char **environ;
         trimmedName = @"TikTok Profile";
     }
 
-    NSString *backupID = [[NSUUID UUID] UUIDString];
-    NSString *backupDir = [kTVBackupsRootDir stringByAppendingPathComponent:backupID];
+    NSDictionary *res = [self runHelperWithArguments:@[
+        @"quick-backup",
+        app.bundleIdentifier,
+        trimmedName,
+        includeCaches ? @"1" : @"0"
+    ] error:error];
 
-    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
-                                        @"backup",
-                                        app.dataContainerPath,
-                                        backupDir,
-                                        includeCaches ? @"1" : @"0",
-                                        app.bundlePath ?: @"",
-                                        nil];
-
-    NSMutableArray<NSString *> *groupIDs = [NSMutableArray array];
-    for (TVAppGroupInfo *group in app.appGroups) {
-        if (group.groupIdentifier.length > 0 && group.containerPath.length > 0) {
-            [args addObject:[NSString stringWithFormat:@"%@=%@", group.groupIdentifier, group.containerPath]];
-            [groupIDs addObject:group.groupIdentifier];
-        }
-    }
-
-    NSDictionary *helperRes = [self runHelperWithArguments:args error:error];
-    if (!helperRes || ![helperRes[@"ok"] boolValue]) {
+    if (!res || ![res[@"ok"] boolValue]) {
         return nil;
     }
-
-    // Export active device profile snapshot attached to this app
-    TVDeviceProfile *activeDevice = [self deviceProfileForApp:app];
-    if (activeDevice) {
-        NSData *devData = [NSJSONSerialization dataWithJSONObject:[activeDevice toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
-        [devData writeToFile:[backupDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile] atomically:YES];
+    NSDictionary *bDict = res[@"backup"];
+    if ([bDict isKindOfClass:[NSDictionary class]]) {
+        NSString *bid = bDict[@"backupID"] ?: @"";
+        return [TVBackupModel fromDictionary:bDict directoryPath:[kTVBackupsRootDir stringByAppendingPathComponent:bid]];
     }
-
-    // Export Keychain items for this app
-    NSArray<NSString *> *discoveredGroups = [self discoverKeychainGroupsForApp:app];
-    NSString *kcPath = [backupDir stringByAppendingPathComponent:kTVBackupKeychainFile];
-    NSInteger kcCount = 0;
-    NSError *kcErr = nil;
-    [TVKeychainManager exportKeychainForApp:app
-                           discoveredGroups:discoveredGroups
-                                     toFile:kcPath
-                                  itemCount:&kcCount
-                                      error:&kcErr];
-
-    NSDate *now = [NSDate date];
-    NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
-
-    TVBackupModel *model = [[TVBackupModel alloc] init];
-    model.backupID = backupID;
-    model.profileName = trimmedName;
-    model.bundleIdentifier = app.bundleIdentifier;
-    model.appName = app.displayName;
-    model.appVersion = app.version;
-    model.createdAtISO = [iso stringFromDate:now];
-    model.createdTimestamp = [now timeIntervalSince1970];
-    model.includeCaches = includeCaches;
-    model.appGroupCount = groupIDs.count;
-    model.keychainItemCount = kcCount;
-    model.appGroupIdentifiers = groupIDs;
-    model.deviceProfile = activeDevice;
-    model.directoryPath = backupDir;
-    model.sizeBytes = [self directorySizeAtPath:backupDir];
-
-    NSData *manifestData = [NSJSONSerialization dataWithJSONObject:[model toDictionary]
-                                                           options:NSJSONWritingPrettyPrinted
-                                                             error:error];
-    if (!manifestData) return nil;
-
-    NSString *manifestPath = [backupDir stringByAppendingPathComponent:kTVBackupManifestFile];
-    if (![manifestData writeToFile:manifestPath options:NSDataWritingAtomic error:error]) {
-        return nil;
-    }
-
-    [self runHelperWithArguments:@[@"fix-perms", backupDir] error:nil];
-    return model;
+    return nil;
 }
 
 + (void)saveSelectedBundleID:(NSString *)bundleID {
@@ -354,50 +308,12 @@ extern char **environ;
         return NO;
     }
 
-    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
-                                        @"restore",
-                                        app.dataContainerPath,
-                                        backup.directoryPath,
-                                        app.bundlePath ?: @"",
-                                        nil];
-
-    for (TVAppGroupInfo *group in app.appGroups) {
-        if (group.groupIdentifier.length > 0 && group.containerPath.length > 0) {
-            [args addObject:[NSString stringWithFormat:@"%@=%@", group.groupIdentifier, group.containerPath]];
-        }
-    }
-
-    NSDictionary *res = [self runHelperWithArguments:args error:error];
-    if (!res || ![res[@"ok"] boolValue]) {
-        return NO;
-    }
-
-    // Restore device profile from this backup (so restoring item X restores both device X & data X)
-    NSString *bakDevPath = [backup.directoryPath stringByAppendingPathComponent:kTVBackupDeviceProfileFile];
-    if ([[NSFileManager defaultManager] fileExistsAtPath:bakDevPath]) {
-        NSData *devData = [NSData dataWithContentsOfFile:bakDevPath];
-        NSDictionary *devDict = devData ? [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil] : nil;
-        TVDeviceProfile *profile = [TVDeviceProfile fromDictionary:devDict];
-        if (profile) {
-            [self applyDeviceProfile:profile toApp:app error:nil];
-        }
-    } else if (backup.deviceProfile) {
-        [self applyDeviceProfile:backup.deviceProfile toApp:app error:nil];
-    } else {
-        [self clearDeviceProfileForApp:app error:nil];
-    }
-
-    // Restore Keychain items
-    NSArray<NSString *> *discoveredGroups = [self discoverKeychainGroupsForApp:app];
-    NSString *kcPath = [backup.directoryPath stringByAppendingPathComponent:kTVBackupKeychainFile];
-    NSInteger restoredKC = 0;
-    [TVKeychainManager restoreKeychainFromFile:kcPath
-                                        forApp:app
-                              discoveredGroups:discoveredGroups
-                                 restoredCount:&restoredKC
-                                         error:nil];
-
-    return YES;
+    NSDictionary *res = [self runHelperWithArguments:@[
+        @"quick-restore",
+        backup.backupID,
+        app.bundleIdentifier ?: @""
+    ] error:error];
+    return [res[@"ok"] boolValue];
 }
 
 + (BOOL)wipeAppData:(TVAppModel *)app error:(NSError **)error {
@@ -410,25 +326,13 @@ extern char **environ;
         return NO;
     }
 
-    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:
-                                        @"wipe",
-                                        app.bundlePath ?: @"",
-                                        app.dataContainerPath,
-                                        nil];
-    for (TVAppGroupInfo *group in app.appGroups) {
-        if (group.containerPath.length > 0) {
-            [args addObject:group.containerPath];
-        }
-    }
+    NSDictionary *res = [self runHelperWithArguments:@[@"quick-wipe", app.bundleIdentifier ?: @""] error:error];
+    return [res[@"ok"] boolValue];
+}
 
-    NSDictionary *res = [self runHelperWithArguments:args error:error];
-    if (!res || ![res[@"ok"] boolValue]) {
-        return NO;
-    }
-
-    NSArray<NSString *> *discoveredGroups = [self discoverKeychainGroupsForApp:app];
-    [TVKeychainManager wipeKeychainForApp:app discoveredGroups:discoveredGroups deletedCount:NULL error:nil];
-    return YES;
++ (BOOL)clearSafariData:(NSError **)error {
+    NSDictionary *res = [self runHelperWithArguments:@[@"clear-safari"] error:error];
+    return [res[@"ok"] boolValue];
 }
 
 + (BOOL)deleteBackup:(TVBackupModel *)backup error:(NSError **)error {

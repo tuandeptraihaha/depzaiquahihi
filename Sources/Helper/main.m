@@ -8,6 +8,8 @@
 #import <unistd.h>
 #import <sqlite3.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
+#import <mach-o/fat.h>
 #import "../Shared/TVConstants.h"
 #import "../Shared/TVAppModel.h"
 #import "../Shared/TVBackupModel.h"
@@ -233,14 +235,10 @@ static void refreshPreferencesDaemon(void) {
     }
 }
 
-static NSDictionary *extractEmbeddedEntitlementsFromExecutable(NSString *execPath) {
-    if (execPath.length == 0) return nil;
-    NSData *data = [NSData dataWithContentsOfFile:execPath options:NSDataReadingMappedIfSafe error:nil];
-    if (!data || data.length < 16) return nil;
-
-    const uint8_t *bytes = (const uint8_t *)data.bytes;
-    NSUInteger len = data.length;
-    // Search for CS_MAGIC_EMBEDDED_ENTITLEMENTS (0xfade7171) in code signature blob
+static NSDictionary *parseEntitlementsFromBlobData(NSData *sigData) {
+    if (!sigData || sigData.length < 16) return nil;
+    const uint8_t *bytes = (const uint8_t *)sigData.bytes;
+    NSUInteger len = sigData.length;
     const uint8_t magic[4] = {0xfa, 0xde, 0x71, 0x71};
     for (NSUInteger i = 0; i + 16 < len; i++) {
         if (bytes[i] == magic[0] && bytes[i + 1] == magic[1] && bytes[i + 2] == magic[2] && bytes[i + 3] == magic[3]) {
@@ -260,6 +258,86 @@ static NSDictionary *extractEmbeddedEntitlementsFromExecutable(NSString *execPat
                 }
             }
         }
+    }
+    return nil;
+}
+
+static NSDictionary *extractEmbeddedEntitlementsFromExecutable(NSString *execPath) {
+    if (execPath.length == 0) return nil;
+    NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:execPath];
+    if (!fh) return nil;
+
+    @try {
+        NSData *hdrData = [fh readDataOfLength:4096];
+        if (hdrData.length < sizeof(struct mach_header)) {
+            [fh closeFile];
+            return nil;
+        }
+
+        const uint8_t *raw = (const uint8_t *)hdrData.bytes;
+        uint32_t magic = *(const uint32_t *)raw;
+        uint64_t sliceOffset = 0;
+
+        if (magic == FAT_CIGAM || magic == FAT_MAGIC) {
+            const struct fat_header *fat = (const struct fat_header *)raw;
+            uint32_t nfat = OSSwapBigToHostInt32(fat->nfat_arch);
+            if (nfat > 0 && hdrData.length >= sizeof(struct fat_header) + sizeof(struct fat_arch)) {
+                const struct fat_arch *arch = (const struct fat_arch *)(raw + sizeof(struct fat_header));
+                sliceOffset = OSSwapBigToHostInt32(arch->offset);
+                [fh seekToFileOffset:sliceOffset];
+                hdrData = [fh readDataOfLength:16384];
+                if (hdrData.length < sizeof(struct mach_header_64)) {
+                    [fh closeFile];
+                    return nil;
+                }
+                raw = (const uint8_t *)hdrData.bytes;
+                magic = *(const uint32_t *)raw;
+            }
+        }
+
+        uint32_t ncmds = 0;
+        uint32_t sizeofcmds = 0;
+        NSUInteger cmdOffset = 0;
+
+        if (magic == MH_MAGIC_64) {
+            const struct mach_header_64 *mh = (const struct mach_header_64 *)raw;
+            ncmds = mh->ncmds;
+            sizeofcmds = mh->sizeofcmds;
+            cmdOffset = sizeof(struct mach_header_64);
+        } else if (magic == MH_MAGIC) {
+            const struct mach_header *mh = (const struct mach_header *)raw;
+            ncmds = mh->ncmds;
+            sizeofcmds = mh->sizeofcmds;
+            cmdOffset = sizeof(struct mach_header);
+        } else {
+            [fh closeFile];
+            return nil;
+        }
+
+        if (cmdOffset + sizeofcmds > hdrData.length && sizeofcmds < 256 * 1024) {
+            [fh seekToFileOffset:sliceOffset];
+            hdrData = [fh readDataOfLength:(cmdOffset + sizeofcmds)];
+            raw = (const uint8_t *)hdrData.bytes;
+        }
+
+        NSUInteger cursor = cmdOffset;
+        for (uint32_t i = 0; i < ncmds && cursor + sizeof(struct load_command) <= hdrData.length; i++) {
+            const struct load_command *lc = (const struct load_command *)(raw + cursor);
+            if (lc->cmdsize < sizeof(struct load_command)) break;
+            if (lc->cmd == LC_CODE_SIGNATURE && cursor + sizeof(struct linkedit_data_command) <= hdrData.length) {
+                const struct linkedit_data_command *sigCmd = (const struct linkedit_data_command *)lc;
+                if (sigCmd->datasize > 0 && sigCmd->datasize < 4 * 1024 * 1024) {
+                    [fh seekToFileOffset:(sliceOffset + sigCmd->dataoff)];
+                    NSData *sigBlob = [fh readDataOfLength:sigCmd->datasize];
+                    [fh closeFile];
+                    return parseEntitlementsFromBlobData(sigBlob);
+                }
+            }
+            cursor += lc->cmdsize;
+        }
+        [fh closeFile];
+    } @catch (NSException *ex) {
+        [fh closeFile];
     }
     return nil;
 }
@@ -293,7 +371,7 @@ static BOOL looksLikeTikTokApp(NSString *bundleID, NSString *displayName, NSStri
     return NO;
 }
 
-static NSArray<TVAppModel *> *buildScannedApps(void) {
+static NSArray<TVAppModel *> *buildScannedApps(BOOL onlyTikTok) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
     NSDictionary<NSString *, NSDictionary *> *groupMap = scanMCMContainers(kTVAppGroupContainerRoot);
@@ -325,10 +403,14 @@ static NSArray<TVAppModel *> *buildScannedApps(void) {
         NSString *displayName = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"] ?: bundleID;
         NSString *version = info[@"CFBundleShortVersionString"] ?: info[@"CFBundleVersion"] ?: @"";
         NSString *execName = info[@"CFBundleExecutable"] ?: @"";
+        BOOL isTikTok = looksLikeTikTokApp(bundleID, displayName, execName);
+        if (onlyTikTok && !isTikTok) continue;
 
         NSDictionary *dataInfo = dataMap[bundleID];
-        NSString *execPath = execName.length > 0 ? [appBundleDir stringByAppendingPathComponent:execName] : nil;
-        NSDictionary *entitlements = extractEmbeddedEntitlementsFromExecutable(execPath);
+        NSDictionary *entitlements = nil;
+        if (isTikTok && execName.length > 0) {
+            entitlements = extractEmbeddedEntitlementsFromExecutable([appBundleDir stringByAppendingPathComponent:execName]);
+        }
 
         TVAppModel *model = [[TVAppModel alloc] init];
         model.bundleIdentifier = bundleID;
@@ -338,7 +420,7 @@ static NSArray<TVAppModel *> *buildScannedApps(void) {
         model.bundlePath = appBundleDir;
         model.dataUUID = dataInfo[@"uuid"];
         model.dataContainerPath = dataInfo[@"path"];
-        model.isTikTokVariant = looksLikeTikTokApp(bundleID, displayName, execName);
+        model.isTikTokVariant = isTikTok;
 
         if ([entitlements[@"application-identifier"] isKindOfClass:[NSString class]]) {
             model.applicationIdentifier = entitlements[@"application-identifier"];
@@ -380,8 +462,9 @@ static NSArray<TVAppModel *> *buildScannedApps(void) {
     return apps;
 }
 
-static int cmdScan(void) {
-    NSArray<TVAppModel *> *models = buildScannedApps();
+static int cmdScan(int argc, const char *argv[]) {
+    BOOL includeAll = (argc >= 3 && atoi(argv[2]) != 0);
+    NSArray<TVAppModel *> *models = buildScannedApps(!includeAll);
     NSMutableArray<NSDictionary *> *apps = [NSMutableArray arrayWithCapacity:models.count];
     for (TVAppModel *m in models) {
         [apps addObject:[m toDictionary]];
@@ -780,14 +863,130 @@ static unsigned long long directorySizeBytes(NSString *dirPath) {
     return total;
 }
 
+static BOOL archiveDirectoryReliable(NSString *tarBin, NSString *srcDir, NSString *outArchive, BOOL includeCaches, NSString **errOut) {
+    if (srcDir.length == 0 || ![[NSFileManager defaultManager] fileExistsAtPath:srcDir]) {
+        if (errOut) *errOut = @"Source container not found";
+        return NO;
+    }
+
+    NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
+                                           @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
+                                           @"--exclude=./tmp",
+                                           @"--exclude=*.sock",
+                                           @"--exclude=*.lock",
+                                           nil];
+    if (!includeCaches) {
+        [tarArgs addObject:@"--exclude=./Library/Caches"];
+    }
+    [tarArgs addObjectsFromArray:@[@"-czpf", outArchive, @"-C", srcDir, @"."]];
+
+    NSString *tarErr = nil;
+    int rc = runProcess(tarBin, tarArgs, &tarErr);
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:outArchive error:nil];
+    unsigned long long fsize = [attrs fileSize];
+
+    // bsdtar returns exit code 1 for non-fatal warnings (skipped sockets/changed files) while still writing a valid archive
+    if (rc == 0 || (rc == 1 && fsize > 0)) {
+        return YES;
+    }
+    if (errOut) {
+        *errOut = [NSString stringWithFormat:@"tar (%@) rc=%d size=%llu: %@", tarBin, rc, fsize, tarErr ?: @""];
+    }
+    return NO;
+}
+
 static TVAppModel *findAppByBundleID(NSString *bundleID) {
-    NSArray<TVAppModel *> *apps = buildScannedApps();
+    NSArray<TVAppModel *> *apps = buildScannedApps(NO);
     for (TVAppModel *app in apps) {
         if ([app.bundleIdentifier isEqualToString:bundleID]) {
+            if (app.appGroups.count == 0 && app.executableName.length > 0 && !app.isTikTokVariant) {
+                NSDictionary *ent = extractEmbeddedEntitlementsFromExecutable([app.bundlePath stringByAppendingPathComponent:app.executableName]);
+                if ([ent[@"application-identifier"] isKindOfClass:[NSString class]]) {
+                    app.applicationIdentifier = ent[@"application-identifier"];
+                }
+                if ([ent[@"keychain-access-groups"] isKindOfClass:[NSArray class]]) {
+                    app.keychainAccessGroups = ent[@"keychain-access-groups"];
+                }
+                NSDictionary<NSString *, NSDictionary *> *groupMap = scanMCMContainers(kTVAppGroupContainerRoot);
+                NSMutableArray<TVAppGroupInfo *> *matched = [NSMutableArray array];
+                NSArray *entGroups = ent[@"com.apple.security.application-groups"];
+                if ([entGroups isKindOfClass:[NSArray class]]) {
+                    for (NSString *gid in entGroups) {
+                        NSDictionary *gInfo = groupMap[gid];
+                        if (gInfo) {
+                            TVAppGroupInfo *ag = [[TVAppGroupInfo alloc] init];
+                            ag.groupIdentifier = gid;
+                            ag.containerUUID = gInfo[@"uuid"];
+                            ag.containerPath = gInfo[@"path"];
+                            [matched addObject:ag];
+                        }
+                    }
+                    app.appGroups = matched;
+                }
+            }
             return app;
         }
     }
     return nil;
+}
+
+static void syncGlobalAndSafariProfile(NSData *rawJson, BOOL applyToGlobal) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:kTVBackupsRootDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+    NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
+    NSString *safariData = dataMap[@"com.apple.mobilesafari"][@"path"];
+    NSString *safariProfilePath = safariData ? [safariData stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath] : nil;
+
+    if (applyToGlobal && rawJson.length > 0) {
+        [rawJson writeToFile:kTVGlobalDeviceProfileFile options:NSDataWritingAtomic error:nil];
+        lchown(kTVGlobalDeviceProfileFile.fileSystemRepresentation, 501, 501);
+        chmod(kTVGlobalDeviceProfileFile.fileSystemRepresentation, 0644);
+
+        if (safariProfilePath) {
+            NSString *safariPrefs = [safariProfilePath stringByDeletingLastPathComponent];
+            [fm createDirectoryAtPath:safariPrefs withIntermediateDirectories:YES attributes:nil error:nil];
+            [rawJson writeToFile:safariProfilePath options:NSDataWritingAtomic error:nil];
+            lchown(safariPrefs.fileSystemRepresentation, 501, 501);
+            lchown(safariProfilePath.fileSystemRepresentation, 501, 501);
+            chmod(safariProfilePath.fileSystemRepresentation, 0644);
+        }
+    } else {
+        [fm removeItemAtPath:kTVGlobalDeviceProfileFile error:nil];
+        if (safariProfilePath) {
+            [fm removeItemAtPath:safariProfilePath error:nil];
+        }
+    }
+
+    killProcessesMatchingPrefix(nil, @"MobileSafari");
+    killProcessesMatchingPrefix(nil, @"SafariViewService");
+    killProcessesMatchingPrefix(nil, @"Preferences");
+}
+
+static int cmdClearSafari(void) {
+    killProcessesMatchingPrefix(nil, @"MobileSafari");
+    killProcessesMatchingPrefix(nil, @"SafariViewService");
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
+    NSString *safariData = dataMap[@"com.apple.mobilesafari"][@"path"];
+    if (safariData.length > 0) {
+        NSArray<NSString *> *wipeDirs = @[
+            [safariData stringByAppendingPathComponent:@"Library/Cookies"],
+            [safariData stringByAppendingPathComponent:@"Library/WebKit"],
+            [safariData stringByAppendingPathComponent:@"Library/Caches"],
+            [safariData stringByAppendingPathComponent:@"tmp"]
+        ];
+        for (NSString *dir in wipeDirs) {
+            if ([fm fileExistsAtPath:dir]) {
+                [fm removeItemAtPath:dir error:nil];
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                lchown(dir.fileSystemRepresentation, 501, 501);
+            }
+        }
+    }
+    printJSON(@{@"ok": @YES});
+    return 0;
 }
 
 static int cmdGetDevice(int argc, const char *argv[]) {
@@ -842,6 +1041,11 @@ static int cmdSetDevice(int argc, const char *argv[]) {
     if (bundlePath.length > 0) {
         killProcessesMatchingPrefix(bundlePath, nil);
     }
+
+    NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:rawJson options:0 error:nil];
+    TVDeviceProfile *profile = [TVDeviceProfile fromDictionary:parsed];
+    syncGlobalAndSafariProfile(rawJson, profile ? profile.applyToGlobalSystem : YES);
+
     printJSON(@{@"ok": @YES});
     return 0;
 }
@@ -858,6 +1062,7 @@ static int cmdClearDevice(int argc, const char *argv[]) {
     if (bundlePath.length > 0) {
         killProcessesMatchingPrefix(bundlePath, nil);
     }
+    syncGlobalAndSafariProfile(nil, NO);
     printJSON(@{@"ok": @YES});
     return 0;
 }
@@ -931,16 +1136,9 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
 
     // 1) Archive App Data
     NSString *dataArchive = [outDir stringByAppendingPathComponent:kTVBackupDataArchive];
-    NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
-                                           @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
-                                           @"--exclude=./tmp",
-                                           nil];
-    if (!includeCaches) [tarArgs addObject:@"--exclude=./Library/Caches"];
-    [tarArgs addObjectsFromArray:@[@"-czpf", dataArchive, @"-C", app.dataContainerPath, @"."]];
     NSString *tarErr = nil;
-    int rc = runProcess(tarBin, tarArgs, &tarErr);
-    if (rc != 0) {
-        printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Backup data lỗi (%d): %@", rc, tarErr ?: @""]});
+    if (!archiveDirectoryReliable(tarBin, app.dataContainerPath, dataArchive, includeCaches, &tarErr)) {
+        printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Backup data lỗi: %@", tarErr ?: @"Không xác định"]});
         return 1;
     }
 
@@ -949,13 +1147,7 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
     for (TVAppGroupInfo *g in app.appGroups) {
         if (g.groupIdentifier.length == 0 || g.containerPath.length == 0 || ![fm fileExistsAtPath:g.containerPath]) continue;
         NSString *gArchive = [groupsOutDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(g.groupIdentifier)]];
-        NSMutableArray<NSString *> *gArgs = [NSMutableArray arrayWithObjects:
-                                             @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
-                                             @"--exclude=./tmp",
-                                             nil];
-        if (!includeCaches) [gArgs addObject:@"--exclude=./Library/Caches"];
-        [gArgs addObjectsFromArray:@[@"-czpf", gArchive, @"-C", g.containerPath, @"."]];
-        if (runProcess(tarBin, gArgs, nil) == 0) {
+        if (archiveDirectoryReliable(tarBin, g.containerPath, gArchive, includeCaches, nil)) {
             [groupIDs addObject:g.groupIdentifier];
         }
     }
@@ -1079,12 +1271,17 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         NSData *devData = [NSData dataWithContentsOfFile:bakDevPath];
         [devData writeToFile:targetDevPath atomically:YES];
         lchown(targetDevPath.fileSystemRepresentation, 501, 501);
+        NSDictionary *devDict = devData ? [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil] : nil;
+        TVDeviceProfile *p = [TVDeviceProfile fromDictionary:devDict];
+        syncGlobalAndSafariProfile(devData, p ? p.applyToGlobalSystem : YES);
     } else if (backup.deviceProfile) {
         NSData *devData = [NSJSONSerialization dataWithJSONObject:[backup.deviceProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
         [devData writeToFile:targetDevPath atomically:YES];
         lchown(targetDevPath.fileSystemRepresentation, 501, 501);
+        syncGlobalAndSafariProfile(devData, backup.deviceProfile.applyToGlobalSystem);
     } else {
         [fm removeItemAtPath:targetDevPath error:nil];
+        syncGlobalAndSafariProfile(nil, NO);
     }
 
     NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
@@ -1162,7 +1359,7 @@ int main(int argc, const char *argv[]) {
 
         NSString *cmd = [NSString stringWithUTF8String:argv[1]];
         if ([cmd isEqualToString:@"scan"]) {
-            return cmdScan();
+            return cmdScan(argc, argv);
         } else if ([cmd isEqualToString:@"keychain-groups"]) {
             return cmdKeychainGroups(argc, argv);
         } else if ([cmd isEqualToString:@"backup"]) {
@@ -1193,6 +1390,8 @@ int main(int argc, const char *argv[]) {
             return cmdQuickRestore(argc, argv);
         } else if ([cmd isEqualToString:@"quick-wipe"]) {
             return cmdQuickWipe(argc, argv);
+        } else if ([cmd isEqualToString:@"clear-safari"]) {
+            return cmdClearSafari();
         } else {
             printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
             return 1;

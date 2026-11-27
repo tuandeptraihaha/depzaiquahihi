@@ -3,7 +3,7 @@
 #ifndef TVConstants_h
 #define TVConstants_h
 
-static NSString *const kTVAppName = @"TikVault";
+static NSString *const kTVAppName = @"AT - TEAM MASTER CHANGER IOS";
 static NSString *const kTVBundleIdentifier = @"com.tikvault.app";
 
 static NSString *const kTVBackupsRootDir = @"/var/mobile/Documents/TikVaultBackups";
@@ -21,6 +21,7 @@ static NSString *const kTVBackupAppGroupsDir = @"appgroups";
 static NSString *const kTVBackupKeychainFile = @"keychain.plist";
 static NSString *const kTVBackupDeviceProfileFile = @"device_profile.json";
 static NSString *const kTVContainerDeviceProfileRelPath = @"Library/Preferences/com.tikvault.deviceprofile.json";
+static NSString *const kTVGlobalDeviceProfileFile = @"/var/mobile/Documents/TikVaultBackups/.global_deviceprofile.json";
 static NSString *const kTVSelectedBundlePrefFile = @"/var/mobile/Documents/TikVaultBackups/.selected_app.json";
 static NSString *const kTVExportFileExtension = @"tvbak";
 

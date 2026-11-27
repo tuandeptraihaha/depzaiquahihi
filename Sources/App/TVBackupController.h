@@ -28,6 +28,7 @@ NS_ASSUME_NONNULL_BEGIN
                 error:(NSError **)error;
 
 + (BOOL)wipeAppData:(TVAppModel *)app error:(NSError **)error;
++ (BOOL)clearSafariData:(NSError **)error;
 + (BOOL)deleteBackup:(TVBackupModel *)backup error:(NSError **)error;
 + (BOOL)renameBackup:(TVBackupModel *)backup newName:(NSString *)newName error:(NSError **)error;
 

@@ -17,6 +17,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface TVDeviceProfile : NSObject
 
 @property (nonatomic, assign) BOOL spoofEnabled;
+@property (nonatomic, assign) BOOL applyToGlobalSystem;
 @property (nonatomic, copy) NSString *marketingName;
 @property (nonatomic, copy) NSString *hardwareMachine;
 @property (nonatomic, copy) NSString *hardwareModel;

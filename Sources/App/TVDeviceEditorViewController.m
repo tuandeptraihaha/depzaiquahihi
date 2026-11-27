@@ -10,6 +10,7 @@
 @property (nonatomic, strong) UITextField *deviceNameField;
 @property (nonatomic, strong) UITextField *idfvField;
 @property (nonatomic, strong) UITextField *idfaField;
+@property (nonatomic, strong) UISwitch *globalSystemSwitch;
 @end
 
 @implementation TVDeviceEditorViewController
@@ -47,6 +48,8 @@
     self.deviceNameField = [self makeFieldPlaceholder:@"Tên máy"];
     self.idfvField = [self makeFieldPlaceholder:@"IDFV UUID"];
     self.idfaField = [self makeFieldPlaceholder:@"IDFA UUID"];
+    self.globalSystemSwitch = [[UISwitch alloc] init];
+    self.globalSystemSwitch.on = self.profile.applyToGlobalSystem;
     [self syncFields];
 }
 
@@ -68,6 +71,7 @@
     self.deviceNameField.text = self.profile.deviceName;
     self.idfvField.text = self.profile.idfv;
     self.idfaField.text = self.profile.idfa;
+    self.globalSystemSwitch.on = self.profile.applyToGlobalSystem;
     [self.tableView reloadData];
 }
 
@@ -127,6 +131,7 @@
 - (void)applyTapped {
     [self.view endEditing:YES];
     self.profile.spoofEnabled = YES;
+    self.profile.applyToGlobalSystem = self.globalSystemSwitch.isOn;
     self.profile.modelNumber = self.modelNumberField.text ?: @"";
     self.profile.serialNumber = self.serialField.text ?: @"";
     self.profile.imei = self.imeiField.text ?: @"";
@@ -177,7 +182,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 2;
+    if (section == 1) return 3;
     if (section == 2) return 6;
     return 1;
 }
@@ -198,13 +203,18 @@
         return cell;
     }
     if (indexPath.section == 1) {
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         if (indexPath.row == 0) {
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.textLabel.text = @"Dòng iPhone";
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (%@)", self.profile.marketingName, self.profile.hardwareMachine];
-        } else {
+        } else if (indexPath.row == 1) {
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             cell.textLabel.text = @"Phiên bản iOS";
             cell.detailTextLabel.text = [NSString stringWithFormat:@"%@ (%@)", self.profile.systemVersion, self.profile.buildVersion];
+        } else {
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"Áp dụng cả Safari & Giới thiệu";
+            cell.accessoryView = self.globalSystemSwitch;
         }
         return cell;
     }
@@ -228,7 +238,7 @@
         [self randomizeAll];
     } else if (indexPath.section == 1) {
         if (indexPath.row == 0) [self pickDeviceModel];
-        else [self pickIOSVersion];
+        else if (indexPath.row == 1) [self pickIOSVersion];
     } else if (indexPath.section == 3) {
         [self clearTapped];
     }
