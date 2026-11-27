@@ -7,6 +7,10 @@
 #import <signal.h>
 #import <unistd.h>
 #import <sqlite3.h>
+#import <zlib.h>
+#import <poll.h>
+#import <fcntl.h>
+#import <errno.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
 #import <mach-o/fat.h>
@@ -78,6 +82,35 @@ static NSString *findTarBinary(void) {
     return findBinary(candidates);
 }
 
+static NSArray<NSString *> *buildCleanEnvironment(void) {
+    NSString *jbRoot = detectJBRootPrefix();
+    NSMutableArray<NSString *> *pathParts = [NSMutableArray array];
+    if (jbRoot.length > 0) {
+        [pathParts addObject:[jbRoot stringByAppendingPathComponent:@"usr/bin"]];
+        [pathParts addObject:[jbRoot stringByAppendingPathComponent:@"bin"]];
+    }
+    [pathParts addObjectsFromArray:@[@"/var/jb/usr/bin", @"/var/jb/bin", @"/usr/bin", @"/bin", @"/usr/sbin", @"/sbin"]];
+    NSString *pathEnv = [NSString stringWithFormat:@"PATH=%@", [pathParts componentsJoinedByString:@":"]];
+    return @[pathEnv, @"HOME=/var/mobile", @"TMPDIR=/tmp"];
+}
+
+static char **allocEnvArray(NSArray<NSString *> *envList) {
+    char **envp = calloc(envList.count + 1, sizeof(char *));
+    for (NSUInteger i = 0; i < envList.count; i++) {
+        envp[i] = strdup(envList[i].UTF8String);
+    }
+    envp[envList.count] = NULL;
+    return envp;
+}
+
+static void freeStringArray(char **arr) {
+    if (!arr) return;
+    for (size_t i = 0; arr[i] != NULL; i++) {
+        free(arr[i]);
+    }
+    free(arr);
+}
+
 static int runProcess(NSString *execPath, NSArray<NSString *> *args, NSString **stdErrOut) {
     if (!execPath) {
         if (stdErrOut) *stdErrOut = @"Required binary not found";
@@ -104,15 +137,15 @@ static int runProcess(NSString *execPath, NSArray<NSString *> *args, NSString **
     }
     argv[argc] = NULL;
 
+    char **envp = allocEnvArray(buildCleanEnvironment());
+
     pid_t pid = 0;
-    int spawnRes = posix_spawn(&pid, execPath.UTF8String, &actions, NULL, argv, environ);
+    int spawnRes = posix_spawn(&pid, execPath.UTF8String, &actions, NULL, argv, envp);
 
     posix_spawn_file_actions_destroy(&actions);
     close(pipefd[1]);
-    for (NSUInteger i = 0; i < argc; i++) {
-        free(argv[i]);
-    }
-    free(argv);
+    freeStringArray(argv);
+    freeStringArray(envp);
 
     if (spawnRes != 0) {
         close(pipefd[0]);
@@ -137,6 +170,96 @@ static int runProcess(NSString *execPath, NSArray<NSString *> *args, NSString **
         return WEXITSTATUS(status);
     }
     return -1;
+}
+
+static BOOL ensureDirRecursive(NSString *dirPath, NSString **errOut) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSError *err = nil;
+    if (![fm createDirectoryAtPath:dirPath withIntermediateDirectories:YES attributes:nil error:&err]) {
+        if (errOut) {
+            *errOut = [NSString stringWithFormat:@"mkdir(%@) uid=%u euid=%u failed: %@",
+                       dirPath, getuid(), geteuid(), err.localizedDescription ?: @"unknown"];
+        }
+        return NO;
+    }
+    return YES;
+}
+
+static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSString *destDir, NSString **errOut) {
+    if (![[NSFileManager defaultManager] fileExistsAtPath:inArchive]) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Archive missing: %@", inArchive];
+        return NO;
+    }
+    gzFile gz = gzopen(inArchive.fileSystemRepresentation, "rb");
+    if (!gz) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"gzopen(%@) failed: %s", inArchive, strerror(errno)];
+        return NO;
+    }
+
+    int inPipe[2], errPipe[2];
+    if (pipe(inPipe) != 0 || pipe(errPipe) != 0) {
+        gzclose(gz);
+        if (errOut) *errOut = @"pipe failed";
+        return NO;
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addclose(&actions, inPipe[1]);
+    posix_spawn_file_actions_addclose(&actions, errPipe[0]);
+    posix_spawn_file_actions_adddup2(&actions, inPipe[0], STDIN_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, errPipe[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, inPipe[0]);
+    posix_spawn_file_actions_addclose(&actions, errPipe[1]);
+
+    char *argv[] = {strdup(tarBin.UTF8String), strdup("-xpf"), strdup("-"), strdup("-C"), strdup(destDir.UTF8String), NULL};
+    char **envp = allocEnvArray(buildCleanEnvironment());
+
+    pid_t pid = 0;
+    int spawnRes = posix_spawn(&pid, tarBin.UTF8String, &actions, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
+    close(inPipe[0]);
+    close(errPipe[1]);
+    freeStringArray(argv);
+    freeStringArray(envp);
+
+    if (spawnRes != 0) {
+        close(inPipe[1]);
+        close(errPipe[0]);
+        gzclose(gz);
+        if (errOut) *errOut = [NSString stringWithFormat:@"posix_spawn extract failed (%d): %s", spawnRes, strerror(spawnRes)];
+        return NO;
+    }
+
+    char buf[32768];
+    int nRead = 0;
+    while ((nRead = gzread(gz, buf, sizeof(buf))) > 0) {
+        ssize_t written = 0;
+        while (written < nRead) {
+            ssize_t w = write(inPipe[1], buf + written, (size_t)(nRead - written));
+            if (w <= 0) break;
+            written += w;
+        }
+    }
+    close(inPipe[1]);
+    gzclose(gz);
+
+    NSMutableData *errData = [NSMutableData data];
+    ssize_t en = 0;
+    while ((en = read(errPipe[0], buf, sizeof(buf))) > 0) {
+        [errData appendBytes:buf length:(NSUInteger)en];
+    }
+    close(errPipe[0]);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (rc == 0 || rc == 1) {
+        return YES;
+    }
+    NSString *errText = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
+    if (errOut) *errOut = [NSString stringWithFormat:@"tar extract rc=%d: %@", rc, errText];
+    return NO;
 }
 
 static void chownRecursive(NSString *rootPath, uid_t uid, gid_t gid) {
@@ -591,27 +714,17 @@ static int cmdBackup(int argc, const char *argv[]) {
 
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *groupsOutDir = [outDir stringByAppendingPathComponent:kTVBackupAppGroupsDir];
-    NSError *err = nil;
-    if (![fm createDirectoryAtPath:groupsOutDir withIntermediateDirectories:YES attributes:nil error:&err]) {
-        printJSON(@{@"ok": @NO, @"error": err.localizedDescription ?: @"Cannot create backup dir"});
+    NSString *dirErr = nil;
+    if (!ensureDirRecursive(groupsOutDir, &dirErr)) {
+        printJSON(@{@"ok": @NO, @"error": dirErr ?: @"Cannot create backup dir"});
         return 1;
     }
 
     if (dataPath.length > 0 && [fm fileExistsAtPath:dataPath]) {
         NSString *dataArchive = [outDir stringByAppendingPathComponent:kTVBackupDataArchive];
-        NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
-                                               @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
-                                               @"--exclude=./tmp",
-                                               nil];
-        if (!includeCaches) {
-            [tarArgs addObject:@"--exclude=./Library/Caches"];
-        }
-        [tarArgs addObjectsFromArray:@[@"-czpf", dataArchive, @"-C", dataPath, @"."]];
-
         NSString *tarErr = nil;
-        int rc = runProcess(tarBin, tarArgs, &tarErr);
-        if (rc != 0) {
-            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Failed archiving app data (%d): %@", rc, tarErr ?: @""]});
+        if (!archiveDirectoryReliable(tarBin, dataPath, dataArchive, includeCaches, &tarErr)) {
+            printJSON(@{@"ok": @NO, @"error": tarErr ?: @"Failed archiving app data"});
             return 1;
         }
     }
@@ -627,18 +740,7 @@ static int cmdBackup(int argc, const char *argv[]) {
 
         NSString *archiveName = [NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(groupID)];
         NSString *groupArchive = [groupsOutDir stringByAppendingPathComponent:archiveName];
-        NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
-                                               @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
-                                               @"--exclude=./tmp",
-                                               nil];
-        if (!includeCaches) {
-            [tarArgs addObject:@"--exclude=./Library/Caches"];
-        }
-        [tarArgs addObjectsFromArray:@[@"-czpf", groupArchive, @"-C", groupPath, @"."]];
-
-        NSString *tarErr = nil;
-        int rc = runProcess(tarBin, tarArgs, &tarErr);
-        if (rc == 0) {
+        if (archiveDirectoryReliable(tarBin, groupPath, groupArchive, includeCaches, nil)) {
             [archivedGroups addObject:groupID];
         }
     }
@@ -681,9 +783,8 @@ static int cmdRestore(int argc, const char *argv[]) {
         }
 
         NSString *tarErr = nil;
-        int rc = runProcess(tarBin, @[@"-xzpf", dataArchive, @"-C", dataPath], &tarErr);
-        if (rc != 0) {
-            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Failed extracting app data (%d): %@", rc, tarErr ?: @""]});
+        if (!extractArchiveReliable(tarBin, dataArchive, dataPath, &tarErr)) {
+            printJSON(@{@"ok": @NO, @"error": tarErr ?: @"Failed extracting app data"});
             return 1;
         }
         ensureDefaultContainerDirs(dataPath);
@@ -714,9 +815,8 @@ static int cmdRestore(int argc, const char *argv[]) {
         }
 
         NSString *tarErr = nil;
-        int rc = runProcess(tarBin, @[@"-xzpf", groupArchive, @"-C", groupPath], &tarErr);
-        if (rc != 0) {
-            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Failed extracting group %@ (%d): %@", groupID, rc, tarErr ?: @""]});
+        if (!extractArchiveReliable(tarBin, groupArchive, groupPath, &tarErr)) {
+            printJSON(@{@"ok": @NO, @"error": tarErr ?: @"Failed extracting group container"});
             return 1;
         }
         chownRecursive(groupPath, 501, 501);
@@ -839,9 +939,8 @@ static int cmdUnpack(int argc, const char *argv[]) {
                                                     error:nil];
 
     NSString *tarErr = nil;
-    int rc = runProcess(tarBin, @[@"-xzf", inFile, @"-C", destParent], &tarErr);
-    if (rc != 0) {
-        printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unpack failed (%d): %@", rc, tarErr ?: @""]});
+    if (!extractArchiveReliable(tarBin, inFile, destParent, &tarErr)) {
+        printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unpack failed: %@", tarErr ?: @""]});
         return 1;
     }
     chownRecursive(destParent, 501, 501);
@@ -869,6 +968,43 @@ static BOOL archiveDirectoryReliable(NSString *tarBin, NSString *srcDir, NSStrin
         return NO;
     }
 
+    NSString *parentDir = [outArchive stringByDeletingLastPathComponent];
+    if (!ensureDirRecursive(parentDir, errOut)) {
+        return NO;
+    }
+
+    int outFd = open(outArchive.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (outFd < 0) {
+        if (errOut) {
+            *errOut = [NSString stringWithFormat:@"open(%@) uid=%u euid=%u failed: %s",
+                       outArchive, getuid(), geteuid(), strerror(errno)];
+        }
+        return NO;
+    }
+
+    gzFile gz = gzdopen(outFd, "wb6");
+    if (!gz) {
+        close(outFd);
+        if (errOut) *errOut = @"gzdopen failed";
+        return NO;
+    }
+
+    int outPipe[2], errPipe[2];
+    if (pipe(outPipe) != 0 || pipe(errPipe) != 0) {
+        gzclose(gz);
+        if (errOut) *errOut = @"pipe failed";
+        return NO;
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addclose(&actions, outPipe[0]);
+    posix_spawn_file_actions_addclose(&actions, errPipe[0]);
+    posix_spawn_file_actions_adddup2(&actions, outPipe[1], STDOUT_FILENO);
+    posix_spawn_file_actions_adddup2(&actions, errPipe[1], STDERR_FILENO);
+    posix_spawn_file_actions_addclose(&actions, outPipe[1]);
+    posix_spawn_file_actions_addclose(&actions, errPipe[1]);
+
     NSMutableArray<NSString *> *tarArgs = [NSMutableArray arrayWithObjects:
                                            @"--exclude=./" @".com.apple.mobile_container_manager.metadata.plist",
                                            @"--exclude=./tmp",
@@ -878,19 +1014,85 @@ static BOOL archiveDirectoryReliable(NSString *tarBin, NSString *srcDir, NSStrin
     if (!includeCaches) {
         [tarArgs addObject:@"--exclude=./Library/Caches"];
     }
-    [tarArgs addObjectsFromArray:@[@"-czpf", outArchive, @"-C", srcDir, @"."]];
+    [tarArgs addObjectsFromArray:@[@"-cpf", @"-", @"-C", srcDir, @"."]];
 
-    NSString *tarErr = nil;
-    int rc = runProcess(tarBin, tarArgs, &tarErr);
+    NSUInteger argc = tarArgs.count + 1;
+    char **argv = calloc(argc + 1, sizeof(char *));
+    argv[0] = strdup(tarBin.UTF8String);
+    for (NSUInteger i = 0; i < tarArgs.count; i++) {
+        argv[i + 1] = strdup(tarArgs[i].UTF8String);
+    }
+    argv[argc] = NULL;
+    char **envp = allocEnvArray(buildCleanEnvironment());
+
+    pid_t pid = 0;
+    int spawnRes = posix_spawn(&pid, tarBin.UTF8String, &actions, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
+    close(outPipe[1]);
+    close(errPipe[1]);
+    freeStringArray(argv);
+    freeStringArray(envp);
+
+    if (spawnRes != 0) {
+        close(outPipe[0]);
+        close(errPipe[0]);
+        gzclose(gz);
+        if (errOut) *errOut = [NSString stringWithFormat:@"posix_spawn tar failed (%d): %s", spawnRes, strerror(spawnRes)];
+        return NO;
+    }
+
+    struct pollfd fds[2];
+    fds[0].fd = outPipe[0];
+    fds[0].events = POLLIN;
+    fds[1].fd = errPipe[0];
+    fds[1].events = POLLIN;
+    BOOL outOpen = YES, errOpen = YES;
+    NSMutableData *errData = [NSMutableData data];
+    char buf[32768];
+
+    while (outOpen || errOpen) {
+        fds[0].fd = outOpen ? outPipe[0] : -1;
+        fds[1].fd = errOpen ? errPipe[0] : -1;
+        if (poll(fds, 2, -1) < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (outOpen && (fds[0].revents & (POLLIN | POLLHUP))) {
+            ssize_t n = read(outPipe[0], buf, sizeof(buf));
+            if (n > 0) {
+                gzwrite(gz, buf, (unsigned int)n);
+            } else {
+                outOpen = NO;
+            }
+        }
+        if (errOpen && (fds[1].revents & (POLLIN | POLLHUP))) {
+            ssize_t n = read(errPipe[0], buf, sizeof(buf));
+            if (n > 0) {
+                [errData appendBytes:buf length:(NSUInteger)n];
+            } else {
+                errOpen = NO;
+            }
+        }
+    }
+
+    close(outPipe[0]);
+    close(errPipe[0]);
+    gzclose(gz);
+
+    int status = 0;
+    waitpid(pid, &status, 0);
+    int rc = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
     NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:outArchive error:nil];
     unsigned long long fsize = [attrs fileSize];
 
-    // bsdtar returns exit code 1 for non-fatal warnings (skipped sockets/changed files) while still writing a valid archive
-    if (rc == 0 || (rc == 1 && fsize > 0)) {
+    if ((rc == 0 || rc == 1) && fsize > 0) {
+        lchown(outArchive.fileSystemRepresentation, 501, 501);
         return YES;
     }
+    NSString *tarErr = [[NSString alloc] initWithData:errData encoding:NSUTF8StringEncoding] ?: @"";
     if (errOut) {
-        *errOut = [NSString stringWithFormat:@"tar (%@) rc=%d size=%llu: %@", tarBin, rc, fsize, tarErr ?: @""];
+        *errOut = [NSString stringWithFormat:@"tar (%@) rc=%d size=%llu: %@", tarBin, rc, fsize, tarErr];
     }
     return NO;
 }
@@ -1132,7 +1334,11 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
     NSString *outDir = [kTVBackupsRootDir stringByAppendingPathComponent:backupID];
     NSString *groupsOutDir = [outDir stringByAppendingPathComponent:kTVBackupAppGroupsDir];
     NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:groupsOutDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *dirErr = nil;
+    if (!ensureDirRecursive(groupsOutDir, &dirErr)) {
+        printJSON(@{@"ok": @NO, @"error": dirErr ?: @"Cannot create backup dir"});
+        return 1;
+    }
 
     // 1) Archive App Data
     NSString *dataArchive = [outDir stringByAppendingPathComponent:kTVBackupDataArchive];
@@ -1245,9 +1451,8 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
     if ([fm fileExistsAtPath:dataArchive]) {
         wipeContainerPreservingMetadata(app.dataContainerPath, nil);
         NSString *tarErr = nil;
-        int rc = runProcess(tarBin, @[@"-xzpf", dataArchive, @"-C", app.dataContainerPath], &tarErr);
-        if (rc != 0) {
-            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Restore data lỗi (%d): %@", rc, tarErr ?: @""]});
+        if (!extractArchiveReliable(tarBin, dataArchive, app.dataContainerPath, &tarErr)) {
+            printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Restore data lỗi: %@", tarErr ?: @""]});
             return 1;
         }
         ensureDefaultContainerDirs(app.dataContainerPath);
@@ -1259,7 +1464,7 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
         NSString *gArchive = [groupsDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.tar.gz", sanitizeGroupFilename(g.groupIdentifier)]];
         if (![fm fileExistsAtPath:gArchive]) continue;
         wipeContainerPreservingMetadata(g.containerPath, nil);
-        if (runProcess(tarBin, @[@"-xzpf", gArchive, @"-C", g.containerPath], nil) == 0) {
+        if (extractArchiveReliable(tarBin, gArchive, g.containerPath, nil)) {
             chownRecursive(g.containerPath, 501, 501);
         }
     }

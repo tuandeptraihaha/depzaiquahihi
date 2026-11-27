@@ -27,6 +27,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *modelNumber;
 @property (nonatomic, copy) NSString *serialNumber;
 @property (nonatomic, copy) NSString *imei;
+@property (nonatomic, copy) NSString *meid;
 @property (nonatomic, copy) NSString *idfv;
 @property (nonatomic, copy) NSString *idfa;
 

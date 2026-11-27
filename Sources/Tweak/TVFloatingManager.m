@@ -50,6 +50,7 @@ extern char **environ;
 @property (nonatomic, strong) UITextField *modelNumField;
 @property (nonatomic, strong) UITextField *serialField;
 @property (nonatomic, strong) UITextField *imeiField;
+@property (nonatomic, strong) UITextField *meidField;
 @property (nonatomic, strong) UITextField *deviceNameField;
 @property (nonatomic, strong) UISwitch *globalSpoofSwitch;
 // Tab 2: Backup
@@ -482,6 +483,11 @@ extern char **environ;
     [sv addSubview:rIMEI];
     y += 40;
 
+    // MEID
+    self.meidField = [self makeFieldWithFrame:CGRectMake(14, y, w - 28, 34) placeholder:@"MEID (14 ký tự)"];
+    [sv addSubview:self.meidField];
+    y += 40;
+
     // Device Name
     self.deviceNameField = [self makeFieldWithFrame:CGRectMake(14, y, w - 28, 34) placeholder:@"Tên thiết bị (VD: iPhone)"];
     [sv addSubview:self.deviceNameField];
@@ -761,6 +767,7 @@ extern char **environ;
     self.modelNumField.text = self.editingProfile.modelNumber;
     self.serialField.text = self.editingProfile.serialNumber;
     self.imeiField.text = self.editingProfile.imei;
+    self.meidField.text = self.editingProfile.meid;
     self.deviceNameField.text = self.editingProfile.deviceName;
     self.globalSpoofSwitch.on = self.editingProfile.applyToGlobalSystem;
 }
@@ -812,7 +819,9 @@ extern char **environ;
 
 - (void)randomIMEI {
     self.editingProfile.imei = [TVDeviceProfile generateRandomIMEI];
+    self.editingProfile.meid = self.editingProfile.imei.length >= 14 ? [self.editingProfile.imei substringToIndex:14] : self.editingProfile.imei;
     self.imeiField.text = self.editingProfile.imei;
+    self.meidField.text = self.editingProfile.meid;
 }
 
 - (void)applyEditedDevice {
@@ -826,6 +835,7 @@ extern char **environ;
     self.editingProfile.modelNumber = self.modelNumField.text ?: @"";
     self.editingProfile.serialNumber = self.serialField.text ?: @"";
     self.editingProfile.imei = self.imeiField.text ?: @"";
+    self.editingProfile.meid = self.meidField.text.length ? self.meidField.text : (self.editingProfile.imei.length >= 14 ? [self.editingProfile.imei substringToIndex:14] : self.editingProfile.imei);
     self.editingProfile.deviceName = self.deviceNameField.text.length ? self.deviceNameField.text : @"iPhone";
     if (self.editingProfile.idfv.length == 0) self.editingProfile.idfv = [[NSUUID UUID] UUIDString];
     if (self.editingProfile.idfa.length == 0) self.editingProfile.idfa = [[NSUUID UUID] UUIDString];

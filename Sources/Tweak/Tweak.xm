@@ -96,7 +96,9 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
         NSString *key = (__bridge NSString *)property;
         NSString *val = nil;
         if ([key isEqualToString:@"ProductType"]) val = gActiveSpoofProfile.hardwareMachine;
-        else if ([key isEqualToString:@"MarketingName"]) val = gActiveSpoofProfile.marketingName;
+        else if ([key isEqualToString:@"MarketingName"] ||
+                 [key isEqualToString:@"ProductModel"] ||
+                 [key isEqualToString:@"ModelName"]) val = gActiveSpoofProfile.marketingName;
         else if ([key isEqualToString:@"HWModelStr"]) val = gActiveSpoofProfile.hardwareModel;
         else if ([key isEqualToString:@"ProductVersion"]) val = gActiveSpoofProfile.systemVersion;
         else if ([key isEqualToString:@"BuildVersion"]) val = gActiveSpoofProfile.buildVersion;
@@ -104,6 +106,7 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
         else if ([key isEqualToString:@"SerialNumber"]) val = gActiveSpoofProfile.serialNumber;
         else if ([key isEqualToString:@"InternationalMobileEquipmentIdentity"] ||
                  [key isEqualToString:@"InternationalMobileEquipmentIdentity2"]) val = gActiveSpoofProfile.imei;
+        else if ([key isEqualToString:@"MobileEquipmentIdentifier"]) val = gActiveSpoofProfile.meid;
         else if ([key isEqualToString:@"UserAssignedDeviceName"] ||
                  [key isEqualToString:@"DeviceName"]) val = gActiveSpoofProfile.deviceName;
         else if ([key isEqualToString:@"UniqueDeviceID"]) val = gActiveSpoofProfile.idfv;
@@ -125,6 +128,12 @@ static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRe
     }
     return orig_IORegistryEntryCreateCFProperty ? orig_IORegistryEntryCreateCFProperty(entry, key, allocator, options) : NULL;
 }
+
+@interface CTMobileEquipmentInfo : NSObject
+@end
+
+@interface AboutDataSource : NSObject
+@end
 
 #pragma mark - Objective-C Hooks
 
@@ -221,6 +230,88 @@ static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRe
 }
 %end
 
+%hook CTMobileEquipmentInfo
+- (NSString *)IMEI {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.imei.length > 0) {
+        return gActiveSpoofProfile.imei;
+    }
+    return %orig;
+}
+
+- (NSString *)MEID {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.meid.length > 0) {
+        return gActiveSpoofProfile.meid;
+    }
+    return %orig;
+}
+%end
+
+%end
+
+static id tv_spoofedAboutValueForKey(NSString *key, id origVal) {
+    if (!gActiveSpoofProfile.spoofEnabled || key.length == 0) return origVal;
+    NSString *lower = key.lowercaseString;
+    if ([lower isEqualToString:@"productmodel"] ||
+        [lower isEqualToString:@"modelname"] ||
+        [lower isEqualToString:@"model_name"] ||
+        [lower isEqualToString:@"marketingname"]) {
+        if (gActiveSpoofProfile.marketingName.length > 0) return gActiveSpoofProfile.marketingName;
+    } else if ([lower isEqualToString:@"modelnumber"] || [lower isEqualToString:@"model_number"]) {
+        if (gActiveSpoofProfile.modelNumber.length > 0) return gActiveSpoofProfile.modelNumber;
+    } else if ([lower isEqualToString:@"serialnumber"] || [lower isEqualToString:@"serial_number"] || [lower isEqualToString:@"csn"]) {
+        if (gActiveSpoofProfile.serialNumber.length > 0) return gActiveSpoofProfile.serialNumber;
+    } else if ([lower isEqualToString:@"imei"] ||
+               [lower isEqualToString:@"imei_key"] ||
+               [lower isEqualToString:@"imei1"] ||
+               [lower isEqualToString:@"imei2"]) {
+        if (gActiveSpoofProfile.imei.length > 0) return gActiveSpoofProfile.imei;
+    } else if ([lower isEqualToString:@"meid"] || [lower isEqualToString:@"meid_key"]) {
+        if (gActiveSpoofProfile.meid.length > 0) return gActiveSpoofProfile.meid;
+    } else if ([lower isEqualToString:@"name"] || [lower isEqualToString:@"device_name"]) {
+        if (gActiveSpoofProfile.deviceName.length > 0) return gActiveSpoofProfile.deviceName;
+    } else if ([lower isEqualToString:@"osversion"] || [lower isEqualToString:@"os_version"] || [lower isEqualToString:@"productversion"]) {
+        if (gActiveSpoofProfile.systemVersion.length > 0) {
+            if ([origVal isKindOfClass:[NSString class]] && [((NSString *)origVal) containsString:@"("] && gActiveSpoofProfile.buildVersion.length > 0) {
+                return [NSString stringWithFormat:@"%@ (%@)", gActiveSpoofProfile.systemVersion, gActiveSpoofProfile.buildVersion];
+            }
+            return gActiveSpoofProfile.systemVersion;
+        }
+    }
+    return origVal;
+}
+
+%group TVPreferencesGroup
+
+%hook AboutDataSource
+- (id)valueForSpecifier:(id)specifier {
+    id origVal = %orig;
+    if (!gActiveSpoofProfile.spoofEnabled) return origVal;
+    NSString *ident = [specifier respondsToSelector:@selector(identifier)]
+        ? [[specifier performSelector:@selector(identifier)] description]
+        : @"";
+    return tv_spoofedAboutValueForKey(ident, origVal);
+}
+
+- (void)_setValue:(id)val forSpecifierWithKey:(id)key {
+    id replaced = [key isKindOfClass:[NSString class]] ? tv_spoofedAboutValueForKey((NSString *)key, val) : val;
+    %orig(replaced, key);
+}
+
+- (id)_modelNameString:(id)specifier {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.marketingName.length > 0) {
+        return gActiveSpoofProfile.marketingName;
+    }
+    return %orig;
+}
+
+- (id)_myDeviceName:(id)specifier {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.deviceName.length > 0) {
+        return gActiveSpoofProfile.deviceName;
+    }
+    return %orig;
+}
+%end
+
 %end
 
 static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
@@ -263,6 +354,14 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
 
         gActiveSpoofProfile = profile;
         %init(TVAppSpoofGroup);
+
+        if (isPreferences) {
+            dlopen("/System/Library/PrivateFrameworks/PreferencesUI.framework/PreferencesUI", RTLD_LAZY);
+            dlopen("/System/Library/PrivateFrameworks/GeneralSettingsUI.framework/GeneralSettingsUI", RTLD_LAZY);
+            if (NSClassFromString(@"AboutDataSource")) {
+                %init(TVPreferencesGroup);
+            }
+        }
 
         MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
         MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);

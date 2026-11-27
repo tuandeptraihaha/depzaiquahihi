@@ -7,6 +7,7 @@
 @property (nonatomic, strong) UITextField *modelNumberField;
 @property (nonatomic, strong) UITextField *serialField;
 @property (nonatomic, strong) UITextField *imeiField;
+@property (nonatomic, strong) UITextField *meidField;
 @property (nonatomic, strong) UITextField *deviceNameField;
 @property (nonatomic, strong) UITextField *idfvField;
 @property (nonatomic, strong) UITextField *idfaField;
@@ -45,6 +46,7 @@
     self.modelNumberField = [self makeFieldPlaceholder:@"Kiểu máy (VD: MU793VN/A)"];
     self.serialField = [self makeFieldPlaceholder:@"Số Sê-ri"];
     self.imeiField = [self makeFieldPlaceholder:@"IMEI (15 số)"];
+    self.meidField = [self makeFieldPlaceholder:@"MEID (14 ký tự)"];
     self.deviceNameField = [self makeFieldPlaceholder:@"Tên máy"];
     self.idfvField = [self makeFieldPlaceholder:@"IDFV UUID"];
     self.idfaField = [self makeFieldPlaceholder:@"IDFA UUID"];
@@ -68,6 +70,7 @@
     self.modelNumberField.text = self.profile.modelNumber;
     self.serialField.text = self.profile.serialNumber;
     self.imeiField.text = self.profile.imei;
+    self.meidField.text = self.profile.meid;
     self.deviceNameField.text = self.profile.deviceName;
     self.idfvField.text = self.profile.idfv;
     self.idfaField.text = self.profile.idfa;
@@ -135,6 +138,7 @@
     self.profile.modelNumber = self.modelNumberField.text ?: @"";
     self.profile.serialNumber = self.serialField.text ?: @"";
     self.profile.imei = self.imeiField.text ?: @"";
+    self.profile.meid = self.meidField.text.length ? self.meidField.text : (self.profile.imei.length >= 14 ? [self.profile.imei substringToIndex:14] : self.profile.imei);
     self.profile.deviceName = self.deviceNameField.text.length ? self.deviceNameField.text : @"iPhone";
     self.profile.idfv = self.idfvField.text.length ? self.idfvField.text : [[NSUUID UUID] UUIDString];
     self.profile.idfa = self.idfaField.text.length ? self.idfaField.text : [[NSUUID UUID] UUIDString];
@@ -183,7 +187,7 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
     if (section == 1) return 3;
-    if (section == 2) return 6;
+    if (section == 2) return 7;
     return 1;
 }
 
@@ -220,8 +224,8 @@
     }
     if (indexPath.section == 2) {
         cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        NSArray *titles = @[@"Kiểu máy", @"Số Sê-ri", @"IMEI", @"Tên máy", @"IDFV", @"IDFA"];
-        NSArray *fields = @[self.modelNumberField, self.serialField, self.imeiField, self.deviceNameField, self.idfvField, self.idfaField];
+        NSArray *titles = @[@"Kiểu máy", @"Số Sê-ri", @"IMEI", @"MEID", @"Tên máy", @"IDFV", @"IDFA"];
+        NSArray *fields = @[self.modelNumberField, self.serialField, self.imeiField, self.meidField, self.deviceNameField, self.idfvField, self.idfaField];
         cell.textLabel.text = titles[indexPath.row];
         cell.accessoryView = fields[indexPath.row];
         return cell;

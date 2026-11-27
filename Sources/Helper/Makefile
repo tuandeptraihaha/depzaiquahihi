@@ -15,7 +15,7 @@ TOOL_NAME = tikvault-helper
 tikvault-helper_FILES = main.m ../Shared/TVAppModel.m ../Shared/TVBackupModel.m ../Shared/TVDeviceProfile.m ../Shared/TVKeychainManager.m
 tikvault-helper_CFLAGS = -fobjc-arc -ISources/Shared -I../Shared -Wno-deprecated-declarations
 tikvault-helper_FRAMEWORKS = Foundation Security
-tikvault-helper_LIBRARIES = sqlite3
+tikvault-helper_LIBRARIES = sqlite3 z
 tikvault-helper_CODESIGN_FLAGS = -S../../Entitlements.plist
 tikvault-helper_INSTALL_PATH = /usr/libexec
 

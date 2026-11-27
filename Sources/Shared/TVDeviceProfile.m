@@ -156,12 +156,16 @@
     profile.modelNumber = [self generateRandomModelNumberWithPrefix:chosenDevice.modelPrefix];
     profile.serialNumber = [self generateRandomSerialNumber];
     profile.imei = [self generateRandomIMEI];
+    profile.meid = profile.imei.length >= 14 ? [profile.imei substringToIndex:14] : profile.imei;
     profile.idfv = [[NSUUID UUID] UUIDString];
     profile.idfa = [[NSUUID UUID] UUIDString];
     return profile;
 }
 
 - (NSDictionary *)toDictionary {
+    NSString *effectiveMeid = self.meid.length > 0
+        ? self.meid
+        : (self.imei.length >= 14 ? [self.imei substringToIndex:14] : self.imei);
     return @{
         @"spoofEnabled": @(self.spoofEnabled),
         @"applyToGlobalSystem": @(self.applyToGlobalSystem),
@@ -174,6 +178,7 @@
         @"modelNumber": self.modelNumber ?: @"",
         @"serialNumber": self.serialNumber ?: @"",
         @"imei": self.imei ?: @"",
+        @"meid": effectiveMeid ?: @"",
         @"idfv": self.idfv ?: @"",
         @"idfa": self.idfa ?: @""
     };
@@ -193,6 +198,9 @@
     p.modelNumber = [dict[@"modelNumber"] isKindOfClass:[NSString class]] ? dict[@"modelNumber"] : @"";
     p.serialNumber = [dict[@"serialNumber"] isKindOfClass:[NSString class]] ? dict[@"serialNumber"] : @"";
     p.imei = [dict[@"imei"] isKindOfClass:[NSString class]] ? dict[@"imei"] : @"";
+    p.meid = [dict[@"meid"] isKindOfClass:[NSString class]] && ((NSString *)dict[@"meid"]).length > 0
+        ? dict[@"meid"]
+        : (p.imei.length >= 14 ? [p.imei substringToIndex:14] : p.imei);
     p.idfv = [dict[@"idfv"] isKindOfClass:[NSString class]] ? dict[@"idfv"] : @"";
     p.idfa = [dict[@"idfa"] isKindOfClass:[NSString class]] ? dict[@"idfa"] : @"";
     return p;
