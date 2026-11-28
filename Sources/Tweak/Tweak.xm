@@ -309,7 +309,8 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
 
 %hook NSMutableURLRequest
 - (void)setValue:(NSString *)value forHTTPHeaderField:(NSString *)field {
-    if (gActiveSpoofProfile.spoofEnabled &&
+    if (!gIsPreferencesProcess &&
+        gActiveSpoofProfile.spoofEnabled &&
         gActiveSpoofProfile.systemVersion.length > 0 &&
         field &&
         [field caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
@@ -321,13 +322,15 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
 }
 
 - (void)setAllHTTPHeaderFields:(NSDictionary<NSString *, NSString *> *)headerFields {
-    if (gActiveSpoofProfile.spoofEnabled &&
+    if (!gIsPreferencesProcess &&
+        gActiveSpoofProfile.spoofEnabled &&
         gActiveSpoofProfile.systemVersion.length > 0 &&
         [headerFields isKindOfClass:[NSDictionary class]]) {
         NSMutableDictionary *mut = [headerFields mutableCopy];
         BOOL changed = NO;
-        for (NSString *k in headerFields) {
-            if ([k caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
+        for (id k in headerFields) {
+            if ([k isKindOfClass:[NSString class]] &&
+                [(NSString *)k caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
                 [headerFields[k] isKindOfClass:[NSString class]]) {
                 mut[k] = tv_spoofedUserAgentFromOriginal(headerFields[k], gActiveSpoofProfile.systemVersion, gIsSafariProcess);
                 changed = YES;
@@ -575,9 +578,11 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             }
         }
 
-        MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
-        MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
-        MSHookFunction((void *)sysctl, (void *)hook_sysctl, (void **)&orig_sysctl);
+        if (!isPreferences) {
+            MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
+            MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
+            MSHookFunction((void *)sysctl, (void *)hook_sysctl, (void **)&orig_sysctl);
+        }
 
         void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
         if (mgHandle) {
