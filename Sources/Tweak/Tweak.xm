@@ -97,9 +97,9 @@ static int tv_writeSysctlString(NSString *replacement, void *oldp, size_t *oldle
 static NSString *tv_sysctlReplacementForMIB(int *name, u_int namelen) {
     if (!name || namelen < 2 || !gActiveSpoofProfile.spoofEnabled) return nil;
     if (name[0] == CTL_HW) {
-        if (name[1] == HW_MACHINE || name[1] == 26 /* HW_PRODUCT */) {
+        if (name[1] == HW_MACHINE || name[1] == 27 /* HW_PRODUCT */) {
             return gActiveSpoofProfile.hardwareMachine;
-        } else if (name[1] == HW_MODEL || name[1] == 27 /* HW_TARGET */) {
+        } else if (name[1] == HW_MODEL || name[1] == 26 /* HW_TARGET */) {
             return gActiveSpoofProfile.hardwareModel;
         }
     } else if (name[0] == CTL_KERN) {
@@ -165,10 +165,8 @@ static NSString *tv_gestaltStringForKey(NSString *key) {
     if ([key isEqualToString:@"ProductType"]) return gActiveSpoofProfile.hardwareMachine;
     if ([key isEqualToString:@"MarketingName"] ||
         [key isEqualToString:@"ProductModel"] ||
-        [key isEqualToString:@"ModelName"] ||
-        [key isEqualToString:@"ProductName"]) return gActiveSpoofProfile.marketingName;
-    if ([key isEqualToString:@"HWModelStr"] ||
-        [key isEqualToString:@"BoardId"]) return gActiveSpoofProfile.hardwareModel;
+        [key isEqualToString:@"ModelName"]) return gActiveSpoofProfile.marketingName;
+    if ([key isEqualToString:@"HWModelStr"]) return gActiveSpoofProfile.hardwareModel;
     if ([key isEqualToString:@"ProductVersion"]) return gActiveSpoofProfile.systemVersion;
     if ([key isEqualToString:@"BuildVersion"]) return gActiveSpoofProfile.buildVersion;
     if ([key isEqualToString:@"ModelNumber"]) return gActiveSpoofProfile.modelNumber;

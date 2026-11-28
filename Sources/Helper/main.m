@@ -1415,8 +1415,10 @@ static void wipeSafariDataInternal(BOOL preserveProfile) {
     killProcessesMatchingPrefix(nil, @"SafariViewService");
     killProcessesMatchingPrefix(nil, @"com.apple.WebKit.WebContent");
     killProcessesMatchingPrefix(nil, @"com.apple.WebKit.Networking");
+    killProcessesMatchingPrefix(nil, @"nsurlstoraged");
 
     NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *rmBin = findRmBinary();
     NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
     NSString *safariData = dataMap[@"com.apple.mobilesafari"][@"path"];
     if (safariData.length > 0 && [fm fileExistsAtPath:safariData]) {
@@ -1443,18 +1445,55 @@ static void wipeSafariDataInternal(BOOL preserveProfile) {
         }
     }
 
-    NSString *svsData = dataMap[@"com.apple.SafariViewService"][@"path"];
-    if (svsData.length > 0 && [fm fileExistsAtPath:svsData]) {
-        wipeContainerPreservingMetadata(svsData, nil);
-        ensureDefaultContainerDirs(svsData);
-        chownRecursive(svsData, 501, 501);
+    for (NSString *sysBid in @[@"com.apple.SafariViewService", @"com.apple.webapp"]) {
+        NSString *sysData = dataMap[sysBid][@"path"];
+        if (sysData.length > 0 && [fm fileExistsAtPath:sysData]) {
+            wipeContainerPreservingMetadata(sysData, nil);
+            ensureDefaultContainerDirs(sysData);
+            chownRecursive(sysData, 501, 501);
+        }
     }
+
+    NSDictionary<NSString *, NSDictionary *> *groupMap = scanMCMContainers(kTVAppGroupContainerRoot);
+    [groupMap enumerateKeysAndObjectsUsingBlock:^(NSString *gid, NSDictionary *info, BOOL *stop) {
+        NSString *lower = gid.lowercaseString;
+        if ([lower containsString:@"mobilesafari"] ||
+            [lower containsString:@"safariviewservice"] ||
+            [lower containsString:@"com.apple.webkit"]) {
+            NSString *gp = info[@"path"];
+            if (gp.length > 0 && [fm fileExistsAtPath:gp]) {
+                wipeContainerPreservingMetadata(gp, nil);
+                chownRecursive(gp, 501, 501);
+            }
+        }
+    }];
 
     wipeMobileLibraryPathsForBundleID(@"com.apple.mobilesafari");
     wipeMobileLibraryPathsForBundleID(@"com.apple.SafariViewService");
-    NSString *cookiesFile = @"/var/mobile/Library/Cookies/Cookies.binarycookies";
-    if ([fm fileExistsAtPath:cookiesFile]) {
-        [fm removeItemAtPath:cookiesFile error:nil];
+    wipeMobileLibraryPathsForBundleID(@"com.apple.WebKit");
+
+    NSString *cookiesDir = @"/var/mobile/Library/Cookies";
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:cookiesDir error:nil]) {
+        NSString *full = [cookiesDir stringByAppendingPathComponent:entry];
+        if (![fm removeItemAtPath:full error:nil] && rmBin) {
+            runProcess(rmBin, @[@"-rf", full], nil);
+        }
+    }
+
+    NSString *mobileSafariLib = @"/var/mobile/Library/Safari";
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:mobileSafariLib error:nil]) {
+        NSString *lower = entry.lowercaseString;
+        if ([lower hasPrefix:@"history"] ||
+            [lower hasPrefix:@"lastsession"] ||
+            [lower hasPrefix:@"recentlyclosed"] ||
+            [lower hasPrefix:@"suspendstate"] ||
+            [lower hasPrefix:@"persitepreferences"] ||
+            [lower hasPrefix:@"websitedata"]) {
+            NSString *full = [mobileSafariLib stringByAppendingPathComponent:entry];
+            if (![fm removeItemAtPath:full error:nil] && rmBin) {
+                runProcess(rmBin, @[@"-rf", full], nil);
+            }
+        }
     }
 }
 

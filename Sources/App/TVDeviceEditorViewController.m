@@ -144,6 +144,7 @@
     self.profile.idfa = self.idfaField.text.length ? self.idfaField.text : [[NSUUID UUID] UUIDString];
 
     NSError *err = nil;
+    [UIPasteboard generalPasteboard].items = @[];
     if ([TVBackupController applyDeviceProfile:self.profile toApp:self.targetApp error:&err]) {
         if (self.onProfileUpdated) self.onProfileUpdated();
         UIAlertController *done = [UIAlertController alertControllerWithTitle:@"Đã đổi thiết bị & xóa sạch dữ liệu"
