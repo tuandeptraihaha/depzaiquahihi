@@ -57,7 +57,7 @@
         }
     }
     if (app.isTikTokVariant) {
-        for (NSString *kw in @[@"musically", @"tiktok", @"aweme", @"zhiliaoapp", @"bytedance"]) {
+        for (NSString *kw in @[@"musically", @"tiktok", @"aweme", @"zhiliaoapp", @"bytedance", @"douyin", @"com.ss.", @"pangle"]) {
             if ([lowerAgrp containsString:kw]) return YES;
         }
     }
@@ -206,6 +206,7 @@
     NSArray<NSString *> *candidates = [self candidateAccessGroupsForApp:app discoveredGroups:discoveredGroups];
     NSSet<NSString *> *explicitSet = [NSSet setWithArray:candidates];
     NSInteger deleted = 0;
+    OSStatus lastErrStatus = errSecSuccess;
 
     for (NSString *secClass in [self keychainClasses]) {
         for (NSString *agrp in candidates) {
@@ -217,6 +218,8 @@
             OSStatus status = SecItemDelete((__bridge CFDictionaryRef)deleteQuery);
             if (status == errSecSuccess) {
                 deleted++;
+            } else if (status != errSecItemNotFound) {
+                lastErrStatus = status;
             }
         }
 
@@ -229,7 +232,8 @@
             (__bridge id)kSecMatchLimit: (__bridge id)kSecMatchLimitAll
         };
         CFTypeRef result = NULL;
-        if (SecItemCopyMatching((__bridge CFDictionaryRef)scanQuery, &result) == errSecSuccess && result != NULL) {
+        OSStatus scanStatus = SecItemCopyMatching((__bridge CFDictionaryRef)scanQuery, &result);
+        if (scanStatus == errSecSuccess && result != NULL) {
             NSArray *items = CFBridgingRelease(result);
             for (NSDictionary *item in items) {
                 if (![item isKindOfClass:[NSDictionary class]]) continue;
@@ -254,13 +258,26 @@
                     deleted++;
                 }
             }
-        } else if (result != NULL) {
-            CFRelease(result);
+        } else {
+            if (scanStatus != errSecSuccess && scanStatus != errSecItemNotFound) {
+                lastErrStatus = scanStatus;
+            }
+            if (result != NULL) {
+                CFRelease(result);
+            }
         }
     }
 
     if (outCount) {
         *outCount = deleted;
+    }
+    if (deleted == 0 && lastErrStatus != errSecSuccess && lastErrStatus != errSecItemNotFound) {
+        if (error) {
+            *error = [NSError errorWithDomain:NSOSStatusErrorDomain
+                                         code:lastErrStatus
+                                     userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithFormat:@"SecItem wipe OSStatus=%d", (int)lastErrStatus]}];
+        }
+        return NO;
     }
     return YES;
 }

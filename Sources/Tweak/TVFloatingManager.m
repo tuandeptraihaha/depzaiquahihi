@@ -907,19 +907,27 @@ extern char **environ;
     NSData *jsonData = [NSJSONSerialization dataWithJSONObject:[self.editingProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
 
+    [UIPasteboard generalPasteboard].items = @[];
     [self setBusy:YES text:@"Đang đổi thiết bị & xóa trắng TikTok + Safari..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"set-device", self.selectedApp.dataContainerPath, self.selectedApp.bundlePath ?: @"", b64, @"1"]];
         NSDictionary *kcRes = nil;
+        NSDictionary *dbWipeRes = nil;
         if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
             kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"]];
+            NSData *kcJson = [NSJSONSerialization dataWithJSONObject:res[@"kcRequest"] options:0 error:nil];
+            if (kcJson) {
+                dbWipeRes = [self runHelper:@[@"wipe-kc-db", [kcJson base64EncodedStringWithOptions:0]]];
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
-            if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
+            BOOL dbOk = dbWipeRes && [dbWipeRes[@"ok"] boolValue];
+            BOOL kcOk = !kcRes || [kcRes[@"ok"] boolValue] || dbOk;
+            if ([res[@"ok"] boolValue] && kcOk) {
                 [self updateHeaderAndFields];
                 [self showToast:@"Đã đổi thiết bị & xóa sạch TikTok + Safari + Keychain! Tự mở TikTok nhé."];
-            } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {
+            } else if ([res[@"ok"] boolValue] && !kcOk) {
                 [self updateHeaderAndFields];
                 [self showErrorPopup:@"Cảnh báo xóa Keychain" message:kcRes[@"error"] ?: @"Keychain wipe lỗi"];
             } else {
@@ -987,18 +995,26 @@ extern char **environ;
 - (void)performQuickWipe {
     if (!self.selectedApp) return;
     NSString *bundleID = self.selectedApp.bundleIdentifier;
+    [UIPasteboard generalPasteboard].items = @[];
     [self setBusy:YES text:@"Đang xóa trắng dữ liệu & Keychain..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"quick-wipe", bundleID]];
         NSDictionary *kcRes = nil;
+        NSDictionary *dbWipeRes = nil;
         if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
             kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"]];
+            NSData *kcJson = [NSJSONSerialization dataWithJSONObject:res[@"kcRequest"] options:0 error:nil];
+            if (kcJson) {
+                dbWipeRes = [self runHelper:@[@"wipe-kc-db", [kcJson base64EncodedStringWithOptions:0]]];
+            }
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
-            if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
+            BOOL dbOk = dbWipeRes && [dbWipeRes[@"ok"] boolValue];
+            BOOL kcOk = !kcRes || [kcRes[@"ok"] boolValue] || dbOk;
+            if ([res[@"ok"] boolValue] && kcOk) {
                 [self showToast:@"Đã xóa trắng toàn bộ! Tự mở TikTok để kiểm tra."];
-            } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {
+            } else if ([res[@"ok"] boolValue] && !kcOk) {
                 [self showErrorPopup:@"Wipe Data xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain wipe lỗi"];
             } else {
                 [self showErrorPopup:@"Wipe thất bại" message:res[@"error"] ?: @"Wipe thất bại"];

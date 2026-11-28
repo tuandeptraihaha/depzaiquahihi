@@ -212,10 +212,17 @@ static void crashSignalHandler(int sig) {
 }
 
 static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSString *destDir, NSString **errOut) {
-    if (![[NSFileManager defaultManager] fileExistsAtPath:inArchive]) {
-        if (errOut) *errOut = [NSString stringWithFormat:@"Archive missing: %@", inArchive];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (inArchive.length == 0 || ![fm fileExistsAtPath:inArchive]) {
+        if (errOut) *errOut = [NSString stringWithFormat:@"Archive missing: %@", inArchive ?: @"(null)"];
         return NO;
     }
+    if (destDir.length == 0) {
+        if (errOut) *errOut = @"Destination container path empty";
+        return NO;
+    }
+    [fm createDirectoryAtPath:destDir withIntermediateDirectories:YES attributes:nil error:nil];
+
     gzFile gz = gzopen(inArchive.fileSystemRepresentation, "rb");
     if (!gz) {
         if (errOut) *errOut = [NSString stringWithFormat:@"gzopen(%@) failed: %s", inArchive, strerror(errno)];
@@ -238,7 +245,13 @@ static BOOL extractArchiveReliable(NSString *tarBin, NSString *inArchive, NSStri
     posix_spawn_file_actions_addclose(&actions, inPipe[0]);
     posix_spawn_file_actions_addclose(&actions, errPipe[1]);
 
-    char *argv[] = {strdup(tarBin.UTF8String), strdup("-xpf"), strdup("-"), strdup("-C"), strdup(destDir.UTF8String), NULL};
+    char **argv = calloc(6, sizeof(char *));
+    argv[0] = strdup(tarBin.UTF8String);
+    argv[1] = strdup("-xpf");
+    argv[2] = strdup("-");
+    argv[3] = strdup("-C");
+    argv[4] = strdup(destDir.UTF8String);
+    argv[5] = NULL;
     char **envp = allocEnvArray(buildCleanEnvironment());
 
     pid_t pid = 0;
@@ -580,7 +593,7 @@ static NSDictionary<NSString *, NSDictionary *> *scanMCMContainers(NSString *roo
 }
 
 static BOOL looksLikeTikTokApp(NSString *bundleID, NSString *displayName, NSString *execName) {
-    NSArray<NSString *> *keywords = @[@"musically", @"tiktok", @"aweme", @"zhiliaoapp", @"bytedance", @"douyin"];
+    NSArray<NSString *> *keywords = @[@"musically", @"tiktok", @"aweme", @"zhiliaoapp", @"bytedance", @"douyin", @"com.ss.", @"pangle"];
     NSString *haystack = [[NSString stringWithFormat:@"%@ %@ %@", bundleID ?: @"", displayName ?: @"", execName ?: @""] lowercaseString];
     for (NSString *kw in keywords) {
         if ([haystack containsString:kw]) return YES;
@@ -693,13 +706,23 @@ static int cmdScan(int argc, const char *argv[]) {
 }
 
 static NSArray<NSString *> *queryKeychainGroups(NSString *bundleID, NSArray<NSString *> *extraTerms) {
-    NSString *lowerBundle = bundleID.lowercaseString;
+    NSString *lowerBundle = bundleID.lowercaseString ?: @"";
+    BOOL isTikTok = looksLikeTikTokApp(bundleID, nil, nil);
+    NSMutableOrderedSet<NSString *> *terms = [NSMutableOrderedSet orderedSet];
+    if (lowerBundle.length > 0) [terms addObject:lowerBundle];
+    for (NSString *term in extraTerms) {
+        NSString *lt = [term stringByReplacingOccurrencesOfString:@"$(AppIdentifierPrefix)" withString:@""].lowercaseString;
+        if (lt.length > 0 && ![lt isEqualToString:@"*"]) [terms addObject:lt];
+    }
+
     NSMutableOrderedSet<NSString *> *matched = [NSMutableOrderedSet orderedSet];
     sqlite3 *db = NULL;
     if (sqlite3_open_v2(kTVKeychainDBPath.UTF8String, &db, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK) {
         const char *tables[] = {"genp", "inet", "keys", "cert"};
         for (size_t t = 0; t < 4; t++) {
-            NSString *sql = [NSString stringWithFormat:@"SELECT DISTINCT agrp FROM %s WHERE agrp IS NOT NULL", tables[t]];
+            NSString *sql = (t == 0)
+                ? @"SELECT DISTINCT agrp, svce, acct FROM genp WHERE agrp IS NOT NULL"
+                : [NSString stringWithFormat:@"SELECT DISTINCT agrp, NULL, NULL FROM %s WHERE agrp IS NOT NULL", tables[t]];
             sqlite3_stmt *stmt = NULL;
             if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &stmt, NULL) == SQLITE_OK) {
                 while (sqlite3_step(stmt) == SQLITE_ROW) {
@@ -707,14 +730,21 @@ static NSArray<NSString *> *queryKeychainGroups(NSString *bundleID, NSArray<NSSt
                     if (!txt) continue;
                     NSString *agrp = [NSString stringWithUTF8String:(const char *)txt];
                     NSString *lower = agrp.lowercaseString;
-                    BOOL hit = [lower containsString:lowerBundle];
-                    if (!hit) {
-                        for (NSString *term in extraTerms) {
-                            NSString *lt = term.lowercaseString;
-                            if (lt.length > 0 && [lower containsString:lt]) {
-                                hit = YES;
-                                break;
-                            }
+                    const unsigned char *svceTxt = sqlite3_column_text(stmt, 1);
+                    const unsigned char *acctTxt = sqlite3_column_text(stmt, 2);
+                    NSString *svceLower = svceTxt ? [NSString stringWithUTF8String:(const char *)svceTxt].lowercaseString : @"";
+                    NSString *acctLower = acctTxt ? [NSString stringWithUTF8String:(const char *)acctTxt].lowercaseString : @"";
+
+                    BOOL hit = NO;
+                    for (NSString *lt in terms) {
+                        if ([lower containsString:lt] || [svceLower containsString:lt] || [acctLower containsString:lt]) {
+                            hit = YES;
+                            break;
+                        }
+                    }
+                    if (!hit && isTikTok) {
+                        if (looksLikeTikTokApp(agrp, svceLower, acctLower)) {
+                            hit = YES;
                         }
                     }
                     if (hit) {
@@ -727,6 +757,86 @@ static NSArray<NSString *> *queryKeychainGroups(NSString *bundleID, NSArray<NSSt
         sqlite3_close(db);
     }
     return matched.array;
+}
+
+static NSArray<NSString *> *extraKeychainTermsForApp(TVAppModel *app) {
+    NSMutableOrderedSet<NSString *> *terms = [NSMutableOrderedSet orderedSet];
+    if (app.applicationIdentifier.length > 0) [terms addObject:app.applicationIdentifier];
+    for (TVAppGroupInfo *g in app.appGroups) {
+        if (g.groupIdentifier.length > 0) [terms addObject:g.groupIdentifier];
+    }
+    for (NSString *kag in app.keychainAccessGroups) {
+        if ([kag isKindOfClass:[NSString class]] && kag.length > 0 && ![kag isEqualToString:@"*"]) {
+            [terms addObject:kag];
+        }
+    }
+    return terms.array;
+}
+
+static NSInteger wipeKeychainDBForApp(TVAppModel *app, NSArray<NSString *> *groups) {
+    NSMutableOrderedSet<NSString *> *allGroups = [NSMutableOrderedSet orderedSetWithArray:groups ?: @[]];
+    if (app) {
+        for (NSString *g in queryKeychainGroups(app.bundleIdentifier, extraKeychainTermsForApp(app))) {
+            [allGroups addObject:g];
+        }
+        if (app.bundleIdentifier.length > 0) [allGroups addObject:app.bundleIdentifier];
+        if (app.applicationIdentifier.length > 0) [allGroups addObject:app.applicationIdentifier];
+    }
+    if (allGroups.count == 0) return 0;
+
+    sqlite3 *db = NULL;
+    if (sqlite3_open_v2(kTVKeychainDBPath.UTF8String, &db, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) {
+        if (db) sqlite3_close(db);
+        return 0;
+    }
+    sqlite3_busy_timeout(db, 3000);
+
+    NSInteger totalDeleted = 0;
+    const char *tables[] = {"genp", "inet", "keys", "cert"};
+    for (size_t t = 0; t < 4; t++) {
+        NSString *sql = [NSString stringWithFormat:@"DELETE FROM %s WHERE agrp = ?", tables[t]];
+        sqlite3_stmt *stmt = NULL;
+        if (sqlite3_prepare_v2(db, sql.UTF8String, -1, &stmt, NULL) == SQLITE_OK) {
+            for (NSString *agrp in allGroups) {
+                sqlite3_reset(stmt);
+                sqlite3_clear_bindings(stmt);
+                sqlite3_bind_text(stmt, 1, agrp.UTF8String, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(stmt) == SQLITE_DONE) {
+                    totalDeleted += sqlite3_changes(db);
+                }
+            }
+            sqlite3_finalize(stmt);
+        }
+    }
+
+    if (app && app.isTikTokVariant) {
+        const char *kwSql = "DELETE FROM genp WHERE LOWER(svce) LIKE ? OR LOWER(acct) LIKE ?";
+        NSArray<NSString *> *patterns = @[@"%tiktok%", @"%musically%", @"%aweme%", @"%zhiliaoapp%", @"%bytedance%", @"%com.ss.%"];
+        if (app.bundleIdentifier.length > 0) {
+            patterns = [patterns arrayByAddingObject:[NSString stringWithFormat:@"%%%@%%", app.bundleIdentifier.lowercaseString]];
+        }
+        sqlite3_stmt *kwStmt = NULL;
+        if (sqlite3_prepare_v2(db, kwSql, -1, &kwStmt, NULL) == SQLITE_OK) {
+            for (NSString *pat in patterns) {
+                sqlite3_reset(kwStmt);
+                sqlite3_clear_bindings(kwStmt);
+                sqlite3_bind_text(kwStmt, 1, pat.UTF8String, -1, SQLITE_TRANSIENT);
+                sqlite3_bind_text(kwStmt, 2, pat.UTF8String, -1, SQLITE_TRANSIENT);
+                if (sqlite3_step(kwStmt) == SQLITE_DONE) {
+                    totalDeleted += sqlite3_changes(db);
+                }
+            }
+            sqlite3_finalize(kwStmt);
+        }
+    }
+
+    sqlite3_wal_checkpoint_v2(db, NULL, SQLITE_CHECKPOINT_TRUNCATE, NULL, NULL);
+    sqlite3_close(db);
+
+    if (totalDeleted > 0) {
+        killProcessesMatchingPrefix(nil, @"securityd");
+    }
+    return totalDeleted;
 }
 
 static int cmdKeychainGroups(int argc, const char *argv[]) {
@@ -1279,12 +1389,35 @@ static NSString *findSafariDataPath(void) {
     return dataMap[@"com.apple.mobilesafari"][@"path"];
 }
 
+static void wipeMobileLibraryPathsForBundleID(NSString *bundleID) {
+    if (bundleID.length == 0) return;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *rmBin = findRmBinary();
+    NSArray<NSString *> *paths = @[
+        [NSString stringWithFormat:@"/var/mobile/Library/HTTPStorages/%@", bundleID],
+        [NSString stringWithFormat:@"/var/mobile/Library/WebKit/%@", bundleID],
+        [NSString stringWithFormat:@"/var/mobile/Library/Caches/%@", bundleID],
+        [NSString stringWithFormat:@"/var/mobile/Library/Saved Application State/%@.savedState", bundleID],
+        [NSString stringWithFormat:@"/var/mobile/Library/Preferences/%@.plist", bundleID]
+    ];
+    for (NSString *p in paths) {
+        if ([fm fileExistsAtPath:p]) {
+            if (![fm removeItemAtPath:p error:nil] && rmBin) {
+                runProcess(rmBin, @[@"-rf", p], nil);
+            }
+        }
+    }
+}
+
 static void wipeSafariDataInternal(BOOL preserveProfile) {
     killProcessesMatchingPrefix(nil, @"MobileSafari");
     killProcessesMatchingPrefix(nil, @"SafariViewService");
+    killProcessesMatchingPrefix(nil, @"com.apple.WebKit.WebContent");
+    killProcessesMatchingPrefix(nil, @"com.apple.WebKit.Networking");
 
     NSFileManager *fm = [NSFileManager defaultManager];
-    NSString *safariData = findSafariDataPath();
+    NSDictionary<NSString *, NSDictionary *> *dataMap = scanMCMContainers(kTVDataContainerRoot);
+    NSString *safariData = dataMap[@"com.apple.mobilesafari"][@"path"];
     if (safariData.length > 0 && [fm fileExistsAtPath:safariData]) {
         NSData *savedProfile = nil;
         NSString *safariProfilePath = [safariData stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
@@ -1307,6 +1440,20 @@ static void wipeSafariDataInternal(BOOL preserveProfile) {
             lchown(safariProfilePath.fileSystemRepresentation, 501, 501);
             chmod(safariProfilePath.fileSystemRepresentation, 0644);
         }
+    }
+
+    NSString *svsData = dataMap[@"com.apple.SafariViewService"][@"path"];
+    if (svsData.length > 0 && [fm fileExistsAtPath:svsData]) {
+        wipeContainerPreservingMetadata(svsData, nil);
+        ensureDefaultContainerDirs(svsData);
+        chownRecursive(svsData, 501, 501);
+    }
+
+    wipeMobileLibraryPathsForBundleID(@"com.apple.mobilesafari");
+    wipeMobileLibraryPathsForBundleID(@"com.apple.SafariViewService");
+    NSString *cookiesFile = @"/var/mobile/Library/Cookies/Cookies.binarycookies";
+    if ([fm fileExistsAtPath:cookiesFile]) {
+        [fm removeItemAtPath:cookiesFile error:nil];
     }
 }
 
@@ -1390,6 +1537,9 @@ static int cmdSetDevice(int argc, const char *argv[]) {
                 chownRecursive(g.containerPath, 501, 501);
             }
         }
+        if (matchedApp.bundleIdentifier.length > 0) {
+            wipeMobileLibraryPathsForBundleID(matchedApp.bundleIdentifier);
+        }
         wipeSafariDataInternal(NO);
         refreshPreferencesDaemon();
     }
@@ -1417,9 +1567,7 @@ static int cmdSetDevice(int argc, const char *argv[]) {
     }];
     if (shouldWipe && matchedApp) {
         gHelperStage = "set-device:keychain-query";
-        NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
-        for (TVAppGroupInfo *g in matchedApp.appGroups) [extraTerms addObject:g.groupIdentifier];
-        NSArray<NSString *> *discoveredGroups = queryKeychainGroups(matchedApp.bundleIdentifier, extraTerms);
+        NSArray<NSString *> *discoveredGroups = queryKeychainGroups(matchedApp.bundleIdentifier, extraKeychainTermsForApp(matchedApp));
         outDict[@"kcRequest"] = @{
             @"app": [matchedApp toDictionary],
             @"discoveredGroups": discoveredGroups
@@ -1557,7 +1705,8 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
     }
 
     // 4) Discover keychain groups as root and prepare request for non-setuid tikvault-kc
-    NSMutableArray<NSString *> *extraTerms = [NSMutableArray arrayWithArray:groupIDs];
+    NSMutableArray<NSString *> *extraTerms = [NSMutableArray arrayWithArray:extraKeychainTermsForApp(app)];
+    [extraTerms addObjectsFromArray:groupIDs];
     NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
 
     NSDate *now = [NSDate date];
@@ -1637,17 +1786,20 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
     gHelperStage = "quick-restore:kill";
     killProcessesMatchingPrefix(app.bundlePath, app.executableName);
 
-    gHelperStage = "quick-restore:extract-data";
+    gHelperStage = "quick-restore:extract-data:wipe";
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *dataArchive = [backupDir stringByAppendingPathComponent:kTVBackupDataArchive];
     if ([fm fileExistsAtPath:dataArchive]) {
         wipeContainerPreservingMetadata(app.dataContainerPath, nil);
+        gHelperStage = "quick-restore:extract-data:tar";
         NSString *tarErr = nil;
         if (!extractArchiveReliable(tarBin, dataArchive, app.dataContainerPath, &tarErr)) {
             printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Restore data lỗi: %@", tarErr ?: @""]});
             return 1;
         }
+        gHelperStage = "quick-restore:extract-data:dirs";
         ensureDefaultContainerDirs(app.dataContainerPath);
+        gHelperStage = "quick-restore:extract-data:chown";
         chownRecursive(app.dataContainerPath, 501, 501);
     }
 
@@ -1710,9 +1862,7 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
     }
 
     gHelperStage = "quick-restore:keychain-query";
-    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
-    for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
-    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
+    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraKeychainTermsForApp(app));
 
     refreshPreferencesDaemon();
 
@@ -1756,11 +1906,10 @@ static int cmdQuickWipe(int argc, const char *argv[]) {
             chownRecursive(g.containerPath, 501, 501);
         }
     }
+    wipeMobileLibraryPathsForBundleID(app.bundleIdentifier);
     wipeSafariDataInternal(YES);
 
-    NSMutableArray<NSString *> *extraTerms = [NSMutableArray array];
-    for (TVAppGroupInfo *g in app.appGroups) [extraTerms addObject:g.groupIdentifier];
-    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraTerms);
+    NSArray<NSString *> *discoveredGroups = queryKeychainGroups(app.bundleIdentifier, extraKeychainTermsForApp(app));
 
     refreshPreferencesDaemon();
 
@@ -1771,6 +1920,25 @@ static int cmdQuickWipe(int argc, const char *argv[]) {
             @"discoveredGroups": discoveredGroups
         }
     });
+    return 0;
+}
+
+static int cmdWipeKeychainDB(int argc, const char *argv[]) {
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Missing kcRequest"});
+        return 1;
+    }
+    NSString *b64 = [NSString stringWithUTF8String:argv[2]];
+    NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    NSDictionary *req = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+    if (![req isKindOfClass:[NSDictionary class]]) {
+        printJSON(@{@"ok": @NO, @"error": @"Invalid kcRequest"});
+        return 1;
+    }
+    TVAppModel *app = [TVAppModel fromDictionary:req[@"app"]];
+    NSArray<NSString *> *groups = [req[@"discoveredGroups"] isKindOfClass:[NSArray class]] ? req[@"discoveredGroups"] : @[];
+    NSInteger deleted = wipeKeychainDBForApp(app, groups);
+    printJSON(@{@"ok": @YES, @"deleted": @(deleted)});
     return 0;
 }
 
@@ -1824,6 +1992,8 @@ int main(int argc, const char *argv[]) {
                 return cmdQuickWipe(argc, argv);
             } else if ([cmd isEqualToString:@"clear-safari"]) {
                 return cmdClearSafari();
+            } else if ([cmd isEqualToString:@"wipe-kc-db"]) {
+                return cmdWipeKeychainDB(argc, argv);
             } else {
                 printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
                 return 1;

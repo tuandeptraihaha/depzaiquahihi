@@ -320,8 +320,19 @@ extern char **environ;
     NSString *b64 = [jsonData base64EncodedStringWithOptions:0];
     NSDictionary *res = [self runHelperWithArguments:@[@"set-device", app.dataContainerPath, app.bundlePath ?: @"", b64, @"1"] error:error];
     if (!res || ![res[@"ok"] boolValue]) return NO;
-    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:error];
-    return kcRes && [kcRes[@"ok"] boolValue];
+    NSError *kcErr = nil;
+    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:&kcErr];
+    NSDictionary *dbRes = nil;
+    if ([res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+        NSData *kcData = [NSJSONSerialization dataWithJSONObject:res[@"kcRequest"] options:0 error:nil];
+        if (kcData) {
+            dbRes = [self runHelperWithArguments:@[@"wipe-kc-db", [kcData base64EncodedStringWithOptions:0]] error:nil];
+        }
+    }
+    if (kcRes && [kcRes[@"ok"] boolValue]) return YES;
+    if (dbRes && [dbRes[@"ok"] boolValue]) return YES;
+    if (error && kcErr) *error = kcErr;
+    return NO;
 }
 
 + (BOOL)clearDeviceProfileForApp:(TVAppModel *)app error:(NSError **)error {
@@ -364,8 +375,19 @@ extern char **environ;
 
     NSDictionary *res = [self runHelperWithArguments:@[@"quick-wipe", app.bundleIdentifier ?: @""] error:error];
     if (!res || ![res[@"ok"] boolValue]) return NO;
-    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:error];
-    return kcRes && [kcRes[@"ok"] boolValue];
+    NSError *kcErr = nil;
+    NSDictionary *kcRes = [self runKeychainCommand:@"wipe" kcRequest:res[@"kcRequest"] error:&kcErr];
+    NSDictionary *dbRes = nil;
+    if ([res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+        NSData *kcData = [NSJSONSerialization dataWithJSONObject:res[@"kcRequest"] options:0 error:nil];
+        if (kcData) {
+            dbRes = [self runHelperWithArguments:@[@"wipe-kc-db", [kcData base64EncodedStringWithOptions:0]] error:nil];
+        }
+    }
+    if (kcRes && [kcRes[@"ok"] boolValue]) return YES;
+    if (dbRes && [dbRes[@"ok"] boolValue]) return YES;
+    if (error && kcErr) *error = kcErr;
+    return NO;
 }
 
 + (BOOL)clearSafariData:(NSError **)error {

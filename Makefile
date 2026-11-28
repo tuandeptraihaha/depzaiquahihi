@@ -8,7 +8,7 @@ else
 TARGET = iphone:clang:latest:12.0
 endif
 
-PACKAGE_VERSION = 1.1.4
+PACKAGE_VERSION = 1.1.5
 
 include $(THEOS)/makefiles/common.mk
 
