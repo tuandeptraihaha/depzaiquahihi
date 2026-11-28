@@ -675,8 +675,20 @@ extern char **environ;
     }
 }
 
+- (void)commitFieldsToEditingProfile {
+    if (!self.modelNumField) return;
+    self.editingProfile.applyToGlobalSystem = self.globalSpoofSwitch.isOn;
+    if (self.modelNumField.text.length > 0) self.editingProfile.modelNumber = self.modelNumField.text;
+    if (self.serialField.text.length > 0) self.editingProfile.serialNumber = self.serialField.text;
+    if (self.imeiField.text.length > 0) self.editingProfile.imei = self.imeiField.text;
+    if (self.meidField.text.length > 0) self.editingProfile.meid = self.meidField.text;
+    if (self.deviceNameField.text.length > 0) self.editingProfile.deviceName = self.deviceNameField.text;
+}
+
 - (void)tabChanged:(UISegmentedControl *)seg {
     [self.menuCard endEditing:YES];
+    [self commitFieldsToEditingProfile];
+    [self updateHeaderAndFields];
     [self showActiveTab:seg.selectedSegmentIndex];
 }
 
@@ -812,12 +824,15 @@ extern char **environ;
     }
     NSString *baseSummary = [self.editingProfile shortSummary];
     if (self.editingProfile.spoofEnabled) {
-        if (self.tweakActiveInfo) {
+        if (self.tweakActiveInfo && [self.tweakActiveInfo[@"spoofActive"] boolValue]) {
             self.deviceSummaryLabel.text = [NSString stringWithFormat:@"✅ Tweak ON • %@", baseSummary];
             self.deviceSummaryLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.65 alpha:1.0];
-        } else {
-            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"⚠️ Chưa inject • %@", baseSummary];
+        } else if (self.tweakActiveInfo && [self.tweakActiveInfo[@"loaded"] boolValue]) {
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"⚠️ Chưa Áp dụng • %@", baseSummary];
             self.deviceSummaryLabel.textColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.25 alpha:1.0];
+        } else {
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"❌ Chưa inject TikTok • %@", baseSummary];
+            self.deviceSummaryLabel.textColor = [UIColor colorWithRed:1.0 green:0.45 blue:0.45 alpha:1.0];
         }
     } else {
         self.deviceSummaryLabel.text = baseSummary;
@@ -863,7 +878,7 @@ extern char **environ;
     self.selectedIOSIndex = arc4random_uniform((uint32_t)versions.count);
     self.editingProfile = [TVDeviceProfile randomProfileWithPreset:devices[self.selectedPresetIndex]
                                                         iosVersion:versions[self.selectedIOSIndex]];
-    [self syncDeviceFieldsFromProfile];
+    [self updateHeaderAndFields];
     [self showToast:@"Đã random thông số mới! Bấm Áp dụng để lưu."];
 }
 
@@ -876,7 +891,9 @@ extern char **environ;
     self.editingProfile.hardwareMachine = p.hardwareMachine;
     self.editingProfile.hardwareModel = p.hardwareModel;
     self.editingProfile.modelNumber = [TVDeviceProfile generateRandomModelNumberWithPrefix:p.modelPrefix];
-    [self syncDeviceFieldsFromProfile];
+    self.editingProfile.idfv = [[NSUUID UUID] UUIDString];
+    self.editingProfile.idfa = [[NSUUID UUID] UUIDString];
+    [self updateHeaderAndFields];
 }
 
 - (void)cycleIOSVersion {
@@ -886,7 +903,7 @@ extern char **environ;
     self.editingProfile.spoofEnabled = YES;
     self.editingProfile.systemVersion = v.systemVersion;
     self.editingProfile.buildVersion = v.buildVersion;
-    [self syncDeviceFieldsFromProfile];
+    [self updateHeaderAndFields];
 }
 
 - (void)randomModelNum {

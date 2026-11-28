@@ -1511,6 +1511,20 @@ static int cmdGetDevice(int argc, const char *argv[]) {
     NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
     NSString *profilePath = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
     NSData *data = [NSData dataWithContentsOfFile:profilePath];
+    if (!data && [[NSFileManager defaultManager] fileExistsAtPath:kTVGlobalDeviceProfileFile]) {
+        NSData *globalData = [NSData dataWithContentsOfFile:kTVGlobalDeviceProfileFile];
+        id gParsed = globalData ? [NSJSONSerialization JSONObjectWithData:globalData options:0 error:nil] : nil;
+        TVDeviceProfile *gProf = [TVDeviceProfile fromDictionary:gParsed];
+        if (gProf && gProf.spoofEnabled && gProf.applyToGlobalSystem) {
+            NSString *prefsDir = [profilePath stringByDeletingLastPathComponent];
+            [[NSFileManager defaultManager] createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
+            [globalData writeToFile:profilePath atomically:YES];
+            lchown(prefsDir.fileSystemRepresentation, 501, 501);
+            lchown(profilePath.fileSystemRepresentation, 501, 501);
+            chmod(profilePath.fileSystemRepresentation, 0644);
+            data = globalData;
+        }
+    }
     id profileJson = [NSNull null];
     if (data) {
         id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
@@ -1810,6 +1824,14 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
     }
     if (devData.length > 0) {
         [devData writeToFile:[outDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile] atomically:YES];
+        if (devProfile.spoofEnabled && ![fm fileExistsAtPath:devSrc]) {
+            NSString *prefsDir = [devSrc stringByDeletingLastPathComponent];
+            [fm createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
+            [devData writeToFile:devSrc atomically:YES];
+            lchown(prefsDir.fileSystemRepresentation, 501, 501);
+            lchown(devSrc.fileSystemRepresentation, 501, 501);
+            chmod(devSrc.fileSystemRepresentation, 0644);
+        }
     }
 
     // 4) Discover keychain groups as root and prepare request for non-setuid tikvault-kc

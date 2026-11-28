@@ -1,6 +1,6 @@
 Package: com.tikvault.app
 Name: AT - TEAM MASTER CHANGER IOS
-Version: 1.1.9
+Version: 1.2.0
 Architecture: iphoneos-arm
 Description: AT - TEAM MASTER CHANGER IOS: Backup & Restore TikTok gắn liền Device (Data, App Groups, Keychain), Change Device full dòng iPhone, Safari & Giới thiệu (RootHide, Rootless & Rootful).
 Maintainer: TikVault

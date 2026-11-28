@@ -192,6 +192,18 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
     return orig_MGCopyAnswer ? orig_MGCopyAnswer(property) : NULL;
 }
 
+static CFTypeRef (*orig_MGCopyAnswerWithError)(CFStringRef property, int *error);
+static CFTypeRef hook_MGCopyAnswerWithError(CFStringRef property, int *error) {
+    if (property) {
+        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
+        if (val.length > 0) {
+            if (error) *error = 0;
+            return CFBridgingRetain([val copy]);
+        }
+    }
+    return orig_MGCopyAnswerWithError ? orig_MGCopyAnswerWithError(property, error) : NULL;
+}
+
 static CFTypeRef (*orig_IORegistryEntryCreateCFProperty)(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
 static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
     if (key && gActiveSpoofProfile.spoofEnabled) {
@@ -262,6 +274,23 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
         if (u) return u;
     }
     return %orig;
+}
+%end
+
+%hook NSDictionary
++ (id)dictionaryWithContentsOfFile:(NSString *)path {
+    id orig = %orig;
+    if (!gIsPreferencesProcess && !gIsSafariProcess &&
+        gActiveSpoofProfile.spoofEnabled &&
+        [path isKindOfClass:[NSString class]] &&
+        [path isEqualToString:@"/System/Library/CoreServices/SystemVersion.plist"] &&
+        [orig isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *mut = [(NSDictionary *)orig mutableCopy];
+        if (gActiveSpoofProfile.systemVersion.length > 0) mut[@"ProductVersion"] = gActiveSpoofProfile.systemVersion;
+        if (gActiveSpoofProfile.buildVersion.length > 0) mut[@"ProductBuildVersion"] = gActiveSpoofProfile.buildVersion;
+        return mut;
+    }
+    return orig;
 }
 %end
 
@@ -549,6 +578,19 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             profile = tv_loadProfileAtPath(kTVGlobalDeviceProfileFile);
         }
 
+        if (!isPreferences && !isSafari) {
+            NSString *markerPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/com.tikvault.tweak_active.json"];
+            NSData *marker = [NSJSONSerialization dataWithJSONObject:@{
+                @"bundleID": bundleID,
+                @"loaded": @YES,
+                @"spoofActive": @(profile != nil && profile.spoofEnabled),
+                @"machine": profile.hardwareMachine ?: @"",
+                @"marketingName": profile.marketingName ?: @"",
+                @"systemVersion": profile.systemVersion ?: @""
+            } options:0 error:nil];
+            [marker writeToFile:markerPath atomically:YES];
+        }
+
         if (!profile || !profile.spoofEnabled) return;
         if ((isPreferences || isSafari) && !profile.applyToGlobalSystem) return;
 
@@ -590,6 +632,12 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             if (mgSym) {
                 MSHookFunction(mgSym, (void *)hook_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
             }
+            if (!isPreferences) {
+                void *mgErrSym = dlsym(mgHandle, "MGCopyAnswerWithError");
+                if (mgErrSym) {
+                    MSHookFunction(mgErrSym, (void *)hook_MGCopyAnswerWithError, (void **)&orig_MGCopyAnswerWithError);
+                }
+            }
         }
 
         void *ioHandle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY);
@@ -598,17 +646,6 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             if (ioSym) {
                 MSHookFunction(ioSym, (void *)hook_IORegistryEntryCreateCFProperty, (void **)&orig_IORegistryEntryCreateCFProperty);
             }
-        }
-
-        if (!isPreferences && !isSafari) {
-            NSString *markerPath = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Preferences/com.tikvault.tweak_active.json"];
-            NSData *marker = [NSJSONSerialization dataWithJSONObject:@{
-                @"bundleID": bundleID,
-                @"machine": profile.hardwareMachine ?: @"",
-                @"marketingName": profile.marketingName ?: @"",
-                @"systemVersion": profile.systemVersion ?: @""
-            } options:0 error:nil];
-            [marker writeToFile:markerPath atomically:YES];
         }
     }
 }
