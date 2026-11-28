@@ -392,6 +392,8 @@ extern char **environ;
 
     self.deviceSummaryLabel = [[UILabel alloc] initWithFrame:CGRectMake(16, 65, cardW - 32, 18)];
     self.deviceSummaryLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightRegular];
+    self.deviceSummaryLabel.adjustsFontSizeToFitWidth = YES;
+    self.deviceSummaryLabel.minimumScaleFactor = 0.72;
     self.deviceSummaryLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
     [card addSubview:self.deviceSummaryLabel];
 
@@ -811,10 +813,10 @@ extern char **environ;
     NSString *baseSummary = [self.editingProfile shortSummary];
     if (self.editingProfile.spoofEnabled) {
         if (self.tweakActiveInfo) {
-            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"%@ • ✅ Tweak ON", baseSummary];
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"✅ Tweak ON • %@", baseSummary];
             self.deviceSummaryLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.65 alpha:1.0];
         } else {
-            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"%@ • ⚠️ Mở TikTok (hoặc bật inject RootHide)", baseSummary];
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"⚠️ Chưa inject • %@", baseSummary];
             self.deviceSummaryLabel.textColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.25 alpha:1.0];
         }
     } else {

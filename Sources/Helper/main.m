@@ -812,7 +812,7 @@ static NSInteger wipeKeychainDBForApp(TVAppModel *app, NSArray<NSString *> *grou
 
     if (app && app.isTikTokVariant) {
         const char *kwSql = "DELETE FROM genp WHERE LOWER(svce) LIKE ? OR LOWER(acct) LIKE ?";
-        NSArray<NSString *> *patterns = @[@"%tiktok%", @"%musically%", @"%aweme%", @"%zhiliaoapp%", @"%bytedance%", @"%com.ss.%"];
+        NSArray<NSString *> *patterns = @[@"%tiktok%", @"%musically%", @"%aweme%", @"%zhiliaoapp%", @"%bytedance%", @"%com.ss.%", @"%openudid%", @"%ttinstall%", @"%bdaccount%", @"%pangle%"];
         if (app.bundleIdentifier.length > 0) {
             patterns = [patterns arrayByAddingObject:[NSString stringWithFormat:@"%%%@%%", app.bundleIdentifier.lowercaseString]];
         }

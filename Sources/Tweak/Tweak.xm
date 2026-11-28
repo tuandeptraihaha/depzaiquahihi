@@ -107,8 +107,6 @@ static NSString *tv_sysctlReplacementForMIB(int *name, u_int namelen) {
             return tv_darwinKernelReleaseForIOSVersion(gActiveSpoofProfile.systemVersion);
         } else if (name[1] == 65 /* KERN_OSVERSION */) {
             return gActiveSpoofProfile.buildVersion;
-        } else if (name[1] == KERN_HOSTNAME) {
-            return gActiveSpoofProfile.deviceName;
         }
     }
     return nil;
@@ -145,8 +143,6 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
             replacement = gActiveSpoofProfile.buildVersion;
         } else if (strcmp(name, "kern.osrelease") == 0 && gActiveSpoofProfile.systemVersion.length > 0) {
             replacement = tv_darwinKernelReleaseForIOSVersion(gActiveSpoofProfile.systemVersion);
-        } else if (strcmp(name, "kern.hostname") == 0) {
-            replacement = gActiveSpoofProfile.deviceName;
         }
         if (replacement.length > 0 && oldlenp) {
             return tv_writeSysctlString(replacement, oldp, oldlenp);
@@ -162,15 +158,6 @@ static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, vo
         return tv_writeSysctlString(replacement, oldp, oldlenp);
     }
     return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
-}
-
-static int (*orig___sysctl)(int *, u_int, void *, size_t *, void *, size_t);
-static int hook___sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    NSString *replacement = tv_sysctlReplacementForMIB(name, namelen);
-    if (replacement.length > 0 && oldlenp) {
-        return tv_writeSysctlString(replacement, oldp, oldlenp);
-    }
-    return orig___sysctl(name, namelen, oldp, oldlenp, newp, newlen);
 }
 
 static NSString *tv_gestaltStringForKey(NSString *key) {
@@ -207,65 +194,15 @@ static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
     return orig_MGCopyAnswer ? orig_MGCopyAnswer(property) : NULL;
 }
 
-static CFTypeRef (*orig_MGCopyAnswerWithError)(CFStringRef property, int *error);
-static CFTypeRef hook_MGCopyAnswerWithError(CFStringRef property, int *error) {
-    if (property) {
-        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
-        if (val.length > 0) {
-            if (error) *error = 0;
-            return CFBridgingRetain([val copy]);
-        }
-    }
-    return orig_MGCopyAnswerWithError ? orig_MGCopyAnswerWithError(property, error) : NULL;
-}
-
-static CFStringRef (*orig_MGGetStringAnswer)(CFStringRef property);
-static CFStringRef hook_MGGetStringAnswer(CFStringRef property) {
-    if (property) {
-        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
-        if (val.length > 0) {
-            return (CFStringRef)CFBridgingRetain([val copy]);
-        }
-    }
-    return orig_MGGetStringAnswer ? orig_MGGetStringAnswer(property) : NULL;
-}
-
-static CFTypeRef tv_ioRegistryReplacement(CFStringRef key) {
-    if (!key || !gActiveSpoofProfile.spoofEnabled) return NULL;
-    if ((CFStringCompare(key, CFSTR("IOPlatformSerialNumber"), 0) == kCFCompareEqualTo ||
-         CFStringCompare(key, CFSTR("serial-number"), 0) == kCFCompareEqualTo) &&
-        gActiveSpoofProfile.serialNumber.length > 0) {
-        if (CFStringCompare(key, CFSTR("serial-number"), 0) == kCFCompareEqualTo) {
-            const char *s = gActiveSpoofProfile.serialNumber.UTF8String;
-            return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)s, (CFIndex)(strlen(s) + 1));
-        }
-        return CFBridgingRetain([gActiveSpoofProfile.serialNumber copy]);
-    }
-    if (CFStringCompare(key, CFSTR("model"), 0) == kCFCompareEqualTo &&
-        gActiveSpoofProfile.hardwareMachine.length > 0) {
-        const char *m = gActiveSpoofProfile.hardwareMachine.UTF8String;
-        return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)m, (CFIndex)(strlen(m) + 1));
-    }
-    if (CFStringCompare(key, CFSTR("target-type"), 0) == kCFCompareEqualTo &&
-        gActiveSpoofProfile.hardwareModel.length > 0) {
-        const char *t = gActiveSpoofProfile.hardwareModel.UTF8String;
-        return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)t, (CFIndex)(strlen(t) + 1));
-    }
-    return NULL;
-}
-
 static CFTypeRef (*orig_IORegistryEntryCreateCFProperty)(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
 static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
-    CFTypeRef rep = tv_ioRegistryReplacement(key);
-    if (rep) return rep;
+    if (key && gActiveSpoofProfile.spoofEnabled) {
+        if (CFStringCompare(key, CFSTR("IOPlatformSerialNumber"), 0) == kCFCompareEqualTo &&
+            gActiveSpoofProfile.serialNumber.length > 0) {
+            return CFBridgingRetain([gActiveSpoofProfile.serialNumber copy]);
+        }
+    }
     return orig_IORegistryEntryCreateCFProperty ? orig_IORegistryEntryCreateCFProperty(entry, key, allocator, options) : NULL;
-}
-
-static CFTypeRef (*orig_IORegistryEntrySearchCFProperty)(uint32_t entry, const char *plane, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
-static CFTypeRef hook_IORegistryEntrySearchCFProperty(uint32_t entry, const char *plane, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
-    CFTypeRef rep = tv_ioRegistryReplacement(key);
-    if (rep) return rep;
-    return orig_IORegistryEntrySearchCFProperty ? orig_IORegistryEntrySearchCFProperty(entry, plane, key, allocator, options) : NULL;
 }
 
 static CFDictionaryRef (*orig_CFCopySystemVersionDictionary)(void);
@@ -328,49 +265,12 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
     }
     return %orig;
 }
-
-- (id)_deviceInfoForKey:(NSString *)key {
-    NSString *val = tv_gestaltStringForKey(key);
-    if (val.length > 0) {
-        return val;
-    }
-    return %orig;
-}
 %end
 
 %hook NSProcessInfo
 - (NSString *)operatingSystemVersionString {
     if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0 && gActiveSpoofProfile.buildVersion.length > 0) {
         return [NSString stringWithFormat:@"Version %@ (Build %@)", gActiveSpoofProfile.systemVersion, gActiveSpoofProfile.buildVersion];
-    }
-    return %orig;
-}
-
-- (NSOperatingSystemVersion)operatingSystemVersion {
-    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0) {
-        NSArray<NSString *> *parts = [gActiveSpoofProfile.systemVersion componentsSeparatedByString:@"."];
-        NSOperatingSystemVersion ver = {0, 0, 0};
-        if (parts.count >= 1) ver.majorVersion = parts[0].integerValue;
-        if (parts.count >= 2) ver.minorVersion = parts[1].integerValue;
-        if (parts.count >= 3) ver.patchVersion = parts[2].integerValue;
-        if (ver.majorVersion > 0) return ver;
-    }
-    return %orig;
-}
-
-- (BOOL)isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)version {
-    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0) {
-        NSOperatingSystemVersion cur = [self operatingSystemVersion];
-        if (cur.majorVersion != version.majorVersion) return cur.majorVersion > version.majorVersion;
-        if (cur.minorVersion != version.minorVersion) return cur.minorVersion > version.minorVersion;
-        return cur.patchVersion >= version.patchVersion;
-    }
-    return %orig;
-}
-
-- (NSString *)hostName {
-    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.deviceName.length > 0) {
-        return gActiveSpoofProfile.deviceName;
     }
     return %orig;
 }
@@ -680,24 +580,12 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
         MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
         MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
         MSHookFunction((void *)sysctl, (void *)hook_sysctl, (void **)&orig_sysctl);
-        void *rawSysctl = dlsym(RTLD_DEFAULT, "__sysctl");
-        if (rawSysctl && rawSysctl != (void *)sysctl) {
-            MSHookFunction(rawSysctl, (void *)hook___sysctl, (void **)&orig___sysctl);
-        }
 
         void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
         if (mgHandle) {
             void *mgSym = dlsym(mgHandle, "MGCopyAnswer");
             if (mgSym) {
                 MSHookFunction(mgSym, (void *)hook_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
-            }
-            void *mgErrSym = dlsym(mgHandle, "MGCopyAnswerWithError");
-            if (mgErrSym) {
-                MSHookFunction(mgErrSym, (void *)hook_MGCopyAnswerWithError, (void **)&orig_MGCopyAnswerWithError);
-            }
-            void *mgStrSym = dlsym(mgHandle, "MGGetStringAnswer");
-            if (mgStrSym) {
-                MSHookFunction(mgStrSym, (void *)hook_MGGetStringAnswer, (void **)&orig_MGGetStringAnswer);
             }
         }
 
@@ -706,10 +594,6 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             void *ioSym = dlsym(ioHandle, "IORegistryEntryCreateCFProperty");
             if (ioSym) {
                 MSHookFunction(ioSym, (void *)hook_IORegistryEntryCreateCFProperty, (void **)&orig_IORegistryEntryCreateCFProperty);
-            }
-            void *ioSearchSym = dlsym(ioHandle, "IORegistryEntrySearchCFProperty");
-            if (ioSearchSym) {
-                MSHookFunction(ioSearchSym, (void *)hook_IORegistryEntrySearchCFProperty, (void **)&orig_IORegistryEntrySearchCFProperty);
             }
         }
 
