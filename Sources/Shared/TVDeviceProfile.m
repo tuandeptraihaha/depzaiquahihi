@@ -208,6 +208,11 @@
 
 - (NSString *)shortSummary {
     if (!self.spoofEnabled) {
+        if (self.marketingName.length > 0 || self.hardwareMachine.length > 0) {
+            return [NSString stringWithFormat:@"Máy gốc (%@ • iOS %@)",
+                    self.marketingName.length ? self.marketingName : self.hardwareMachine,
+                    self.systemVersion.length ? self.systemVersion : @"?"];
+        }
         return @"Máy gốc (Chưa fake device)";
     }
     return [NSString stringWithFormat:@"%@ • iOS %@ • SN:%@",

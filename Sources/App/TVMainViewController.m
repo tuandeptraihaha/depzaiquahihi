@@ -245,8 +245,10 @@
             [self setLoading:NO message:nil];
             if (created) {
                 [self reloadBackupsOnly];
-                NSString *msg = [NSString stringWithFormat:@"Đã lưu '%@'\nDung lượng: %@\nApp Groups: %ld • Keychain: %ld mục",
+                NSString *devDesc = created.deviceProfile ? [created.deviceProfile shortSummary] : @"Máy gốc";
+                NSString *msg = [NSString stringWithFormat:@"Đã lưu '%@'\nDevice: %@\nDung lượng: %@\nApp Groups: %ld • Keychain: %ld mục",
                                  created.profileName,
+                                 devDesc,
                                  [created formattedSize],
                                  (long)created.appGroupCount,
                                  (long)created.keychainItemCount];
@@ -344,8 +346,10 @@
             dispatch_async(dispatch_get_main_queue(), ^{
                 [self setLoading:NO message:nil];
                 if (ok) {
+                    [self reloadBackupsOnly];
+                    NSString *devDesc = backup.deviceProfile ? [backup.deviceProfile shortSummary] : @"Máy gốc";
                     UIAlertController *done = [UIAlertController alertControllerWithTitle:@"Khôi phục thành công"
-                                                                                message:[NSString stringWithFormat:@"Đã khôi phục '%@' cho %@.", backup.profileName, target.displayName]
+                                                                                message:[NSString stringWithFormat:@"Đã khôi phục '%@' cho %@.\nDevice: %@", backup.profileName, target.displayName, devDesc]
                                                                          preferredStyle:UIAlertControllerStyleAlert];
                     [done addAction:[UIAlertAction actionWithTitle:@"Mở TikTok ngay" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
                         [TVAppScanner launchAppWithBundleIdentifier:target.bundleIdentifier];

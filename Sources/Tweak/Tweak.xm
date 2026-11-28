@@ -15,6 +15,14 @@ static TVDeviceProfile *gActiveSpoofProfile = nil;
 static BOOL gIsSafariProcess = NO;
 static BOOL gIsPreferencesProcess = NO;
 
+static NSString *tv_darwinKernelReleaseForIOSVersion(NSString *sysVer) {
+    NSInteger major = [[sysVer componentsSeparatedByString:@"."].firstObject integerValue];
+    if (major >= 18) return @"24.1.0";
+    if (major == 17) return @"23.5.0";
+    if (major == 16) return @"22.6.0";
+    return @"21.6.0";
+}
+
 static NSString *tv_spoofedUserAgentFromOriginal(NSString *origUA, NSString *sysVer, BOOL isSafari) {
     NSString *ver = sysVer.length > 0 ? sysVer : @"17.5.1";
     NSString *verUnderscore = [ver stringByReplacingOccurrencesOfString:@"." withString:@"_"];
@@ -36,6 +44,13 @@ static NSString *tv_spoofedUserAgentFromOriginal(NSString *origUA, NSString *sys
                                                    range:NSMakeRange(0, updated.length)
                                             withTemplate:[NSString stringWithFormat:@"CPU iPhone OS %@", verUnderscore]];
     }
+    NSRegularExpression *iosRe = [NSRegularExpression regularExpressionWithPattern:@"iOS [0-9]+(\\.[0-9]+)+" options:0 error:nil];
+    if (iosRe) {
+        updated = [iosRe stringByReplacingMatchesInString:updated
+                                                  options:0
+                                                    range:NSMakeRange(0, updated.length)
+                                             withTemplate:[NSString stringWithFormat:@"iOS %@", ver]];
+    }
     NSRegularExpression *verRe = [NSRegularExpression regularExpressionWithPattern:@"Version/[0-9.]+" options:0 error:nil];
     if (verRe) {
         updated = [verRe stringByReplacingMatchesInString:updated
@@ -43,7 +58,60 @@ static NSString *tv_spoofedUserAgentFromOriginal(NSString *origUA, NSString *sys
                                                     range:NSMakeRange(0, updated.length)
                                              withTemplate:[NSString stringWithFormat:@"Version/%@", majorMinor]];
     }
+    if (gActiveSpoofProfile.hardwareMachine.length > 0) {
+        NSRegularExpression *machRe = [NSRegularExpression regularExpressionWithPattern:@"iPhone[0-9]+,[0-9]+" options:0 error:nil];
+        if (machRe) {
+            updated = [machRe stringByReplacingMatchesInString:updated
+                                                       options:0
+                                                         range:NSMakeRange(0, updated.length)
+                                                  withTemplate:gActiveSpoofProfile.hardwareMachine];
+        }
+    }
+    if (gActiveSpoofProfile.marketingName.length > 0) {
+        NSRegularExpression *nameRe = [NSRegularExpression regularExpressionWithPattern:@"iPhone [0-9]+( Plus| Pro Max| Pro| mini)?" options:0 error:nil];
+        if (nameRe) {
+            updated = [nameRe stringByReplacingMatchesInString:updated
+                                                       options:0
+                                                         range:NSMakeRange(0, updated.length)
+                                                  withTemplate:gActiveSpoofProfile.marketingName];
+        }
+    }
     return updated;
+}
+
+static int tv_writeSysctlString(NSString *replacement, void *oldp, size_t *oldlenp) {
+    const char *cstr = replacement.UTF8String;
+    size_t needed = strlen(cstr) + 1;
+    if (!oldlenp) return -1;
+    if (!oldp) {
+        *oldlenp = needed;
+        return 0;
+    }
+    size_t copyLen = MIN(*oldlenp, needed);
+    memcpy(oldp, cstr, copyLen);
+    if (copyLen > 0) ((char *)oldp)[copyLen - 1] = '\0';
+    *oldlenp = needed;
+    return 0;
+}
+
+static NSString *tv_sysctlReplacementForMIB(int *name, u_int namelen) {
+    if (!name || namelen < 2 || !gActiveSpoofProfile.spoofEnabled) return nil;
+    if (name[0] == CTL_HW) {
+        if (name[1] == HW_MACHINE || name[1] == 26 /* HW_PRODUCT */) {
+            return gActiveSpoofProfile.hardwareMachine;
+        } else if (name[1] == HW_MODEL || name[1] == 27 /* HW_TARGET */) {
+            return gActiveSpoofProfile.hardwareModel;
+        }
+    } else if (name[0] == CTL_KERN) {
+        if (name[1] == KERN_OSRELEASE && gActiveSpoofProfile.systemVersion.length > 0) {
+            return tv_darwinKernelReleaseForIOSVersion(gActiveSpoofProfile.systemVersion);
+        } else if (name[1] == 65 /* KERN_OSVERSION */) {
+            return gActiveSpoofProfile.buildVersion;
+        } else if (name[1] == KERN_HOSTNAME) {
+            return gActiveSpoofProfile.deviceName;
+        }
+    }
+    return nil;
 }
 
 #pragma mark - C / MobileGestalt / IOKit Hooks
@@ -58,6 +126,9 @@ static int hook_uname(struct utsname *name) {
         if (gActiveSpoofProfile.deviceName.length > 0) {
             strlcpy(name->nodename, gActiveSpoofProfile.deviceName.UTF8String, sizeof(name->nodename));
         }
+        if (gActiveSpoofProfile.systemVersion.length > 0) {
+            strlcpy(name->release, tv_darwinKernelReleaseForIOSVersion(gActiveSpoofProfile.systemVersion).UTF8String, sizeof(name->release));
+        }
     }
     return rc;
 }
@@ -66,27 +137,19 @@ static int (*orig_sysctlbyname)(const char *, void *, size_t *, void *, size_t);
 static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
     if (name && gActiveSpoofProfile.spoofEnabled) {
         NSString *replacement = nil;
-        if (strcmp(name, "hw.machine") == 0) {
+        if (strcmp(name, "hw.machine") == 0 || strcmp(name, "hw.product") == 0) {
             replacement = gActiveSpoofProfile.hardwareMachine;
-        } else if (strcmp(name, "hw.model") == 0) {
+        } else if (strcmp(name, "hw.model") == 0 || strcmp(name, "hw.target") == 0) {
             replacement = gActiveSpoofProfile.hardwareModel;
         } else if (strcmp(name, "kern.osversion") == 0) {
             replacement = gActiveSpoofProfile.buildVersion;
+        } else if (strcmp(name, "kern.osrelease") == 0 && gActiveSpoofProfile.systemVersion.length > 0) {
+            replacement = tv_darwinKernelReleaseForIOSVersion(gActiveSpoofProfile.systemVersion);
+        } else if (strcmp(name, "kern.hostname") == 0) {
+            replacement = gActiveSpoofProfile.deviceName;
         }
-        if (replacement.length > 0) {
-            const char *cstr = replacement.UTF8String;
-            size_t needed = strlen(cstr) + 1;
-            if (oldlenp) {
-                if (!oldp) {
-                    *oldlenp = needed;
-                    return 0;
-                }
-                size_t copyLen = MIN(*oldlenp, needed);
-                memcpy(oldp, cstr, copyLen);
-                if (copyLen > 0) ((char *)oldp)[copyLen - 1] = '\0';
-                *oldlenp = needed;
-                return 0;
-            }
+        if (replacement.length > 0 && oldlenp) {
+            return tv_writeSysctlString(replacement, oldp, oldlenp);
         }
     }
     return orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
@@ -94,72 +157,115 @@ static int hook_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void
 
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
 static int hook_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name && namelen >= 2 && gActiveSpoofProfile.spoofEnabled) {
-        NSString *replacement = nil;
-        if (name[0] == CTL_HW && name[1] == HW_MACHINE) {
-            replacement = gActiveSpoofProfile.hardwareMachine;
-        } else if (name[0] == CTL_HW && name[1] == HW_MODEL) {
-            replacement = gActiveSpoofProfile.hardwareModel;
-        } else if (name[0] == CTL_KERN && name[1] == KERN_OSRELEASE) {
-            replacement = gActiveSpoofProfile.systemVersion;
-        }
-        if (replacement.length > 0) {
-            const char *cstr = replacement.UTF8String;
-            size_t needed = strlen(cstr) + 1;
-            if (oldlenp) {
-                if (!oldp) {
-                    *oldlenp = needed;
-                    return 0;
-                }
-                size_t copyLen = MIN(*oldlenp, needed);
-                memcpy(oldp, cstr, copyLen);
-                if (copyLen > 0) ((char *)oldp)[copyLen - 1] = '\0';
-                *oldlenp = needed;
-                return 0;
-            }
-        }
+    NSString *replacement = tv_sysctlReplacementForMIB(name, namelen);
+    if (replacement.length > 0 && oldlenp) {
+        return tv_writeSysctlString(replacement, oldp, oldlenp);
     }
     return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
 }
 
+static int (*orig___sysctl)(int *, u_int, void *, size_t *, void *, size_t);
+static int hook___sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
+    NSString *replacement = tv_sysctlReplacementForMIB(name, namelen);
+    if (replacement.length > 0 && oldlenp) {
+        return tv_writeSysctlString(replacement, oldp, oldlenp);
+    }
+    return orig___sysctl(name, namelen, oldp, oldlenp, newp, newlen);
+}
+
+static NSString *tv_gestaltStringForKey(NSString *key) {
+    if (key.length == 0 || !gActiveSpoofProfile.spoofEnabled) return nil;
+    if ([key isEqualToString:@"ProductType"]) return gActiveSpoofProfile.hardwareMachine;
+    if ([key isEqualToString:@"MarketingName"] ||
+        [key isEqualToString:@"ProductModel"] ||
+        [key isEqualToString:@"ModelName"] ||
+        [key isEqualToString:@"ProductName"]) return gActiveSpoofProfile.marketingName;
+    if ([key isEqualToString:@"HWModelStr"] ||
+        [key isEqualToString:@"BoardId"]) return gActiveSpoofProfile.hardwareModel;
+    if ([key isEqualToString:@"ProductVersion"]) return gActiveSpoofProfile.systemVersion;
+    if ([key isEqualToString:@"BuildVersion"]) return gActiveSpoofProfile.buildVersion;
+    if ([key isEqualToString:@"ModelNumber"]) return gActiveSpoofProfile.modelNumber;
+    if ([key isEqualToString:@"SerialNumber"]) return gActiveSpoofProfile.serialNumber;
+    if ([key isEqualToString:@"InternationalMobileEquipmentIdentity"] ||
+        [key isEqualToString:@"InternationalMobileEquipmentIdentity2"]) return gActiveSpoofProfile.imei;
+    if ([key isEqualToString:@"MobileEquipmentIdentifier"]) return gActiveSpoofProfile.meid;
+    if ([key isEqualToString:@"UserAssignedDeviceName"] ||
+        [key isEqualToString:@"DeviceName"]) return gActiveSpoofProfile.deviceName;
+    if ([key isEqualToString:@"UniqueDeviceID"]) return gActiveSpoofProfile.idfv;
+    if (gIsPreferencesProcess && [key isEqualToString:@"RegionInfo"]) return @"";
+    return nil;
+}
+
 static CFTypeRef (*orig_MGCopyAnswer)(CFStringRef property);
 static CFTypeRef hook_MGCopyAnswer(CFStringRef property) {
-    if (property && gActiveSpoofProfile.spoofEnabled) {
-        NSString *key = (__bridge NSString *)property;
-        NSString *val = nil;
-        if ([key isEqualToString:@"ProductType"]) val = gActiveSpoofProfile.hardwareMachine;
-        else if ([key isEqualToString:@"MarketingName"] ||
-                 [key isEqualToString:@"ProductModel"] ||
-                 [key isEqualToString:@"ModelName"]) val = gActiveSpoofProfile.marketingName;
-        else if ([key isEqualToString:@"HWModelStr"]) val = gActiveSpoofProfile.hardwareModel;
-        else if ([key isEqualToString:@"ProductVersion"]) val = gActiveSpoofProfile.systemVersion;
-        else if ([key isEqualToString:@"BuildVersion"]) val = gActiveSpoofProfile.buildVersion;
-        else if ([key isEqualToString:@"ModelNumber"]) val = gActiveSpoofProfile.modelNumber;
-        else if ([key isEqualToString:@"SerialNumber"]) val = gActiveSpoofProfile.serialNumber;
-        else if ([key isEqualToString:@"InternationalMobileEquipmentIdentity"] ||
-                 [key isEqualToString:@"InternationalMobileEquipmentIdentity2"]) val = gActiveSpoofProfile.imei;
-        else if ([key isEqualToString:@"MobileEquipmentIdentifier"]) val = gActiveSpoofProfile.meid;
-        else if ([key isEqualToString:@"UserAssignedDeviceName"] ||
-                 [key isEqualToString:@"DeviceName"]) val = gActiveSpoofProfile.deviceName;
-        else if ([key isEqualToString:@"UniqueDeviceID"]) val = gActiveSpoofProfile.idfv;
-        else if (gIsPreferencesProcess && [key isEqualToString:@"RegionInfo"]) val = @"";
-
-        if (val.length > 0) {
+    if (property) {
+        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
+        if (val != nil && (val.length > 0 || [(__bridge NSString *)property isEqualToString:@"RegionInfo"])) {
             return CFBridgingRetain([val copy]);
         }
     }
     return orig_MGCopyAnswer ? orig_MGCopyAnswer(property) : NULL;
 }
 
-static CFTypeRef (*orig_IORegistryEntryCreateCFProperty)(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
-static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
-    if (key && gActiveSpoofProfile.spoofEnabled) {
-        if (CFStringCompare(key, CFSTR("IOPlatformSerialNumber"), 0) == kCFCompareEqualTo &&
-            gActiveSpoofProfile.serialNumber.length > 0) {
-            return CFBridgingRetain([gActiveSpoofProfile.serialNumber copy]);
+static CFTypeRef (*orig_MGCopyAnswerWithError)(CFStringRef property, int *error);
+static CFTypeRef hook_MGCopyAnswerWithError(CFStringRef property, int *error) {
+    if (property) {
+        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
+        if (val.length > 0) {
+            if (error) *error = 0;
+            return CFBridgingRetain([val copy]);
         }
     }
+    return orig_MGCopyAnswerWithError ? orig_MGCopyAnswerWithError(property, error) : NULL;
+}
+
+static CFStringRef (*orig_MGGetStringAnswer)(CFStringRef property);
+static CFStringRef hook_MGGetStringAnswer(CFStringRef property) {
+    if (property) {
+        NSString *val = tv_gestaltStringForKey((__bridge NSString *)property);
+        if (val.length > 0) {
+            return (CFStringRef)CFBridgingRetain([val copy]);
+        }
+    }
+    return orig_MGGetStringAnswer ? orig_MGGetStringAnswer(property) : NULL;
+}
+
+static CFTypeRef tv_ioRegistryReplacement(CFStringRef key) {
+    if (!key || !gActiveSpoofProfile.spoofEnabled) return NULL;
+    if ((CFStringCompare(key, CFSTR("IOPlatformSerialNumber"), 0) == kCFCompareEqualTo ||
+         CFStringCompare(key, CFSTR("serial-number"), 0) == kCFCompareEqualTo) &&
+        gActiveSpoofProfile.serialNumber.length > 0) {
+        if (CFStringCompare(key, CFSTR("serial-number"), 0) == kCFCompareEqualTo) {
+            const char *s = gActiveSpoofProfile.serialNumber.UTF8String;
+            return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)s, (CFIndex)(strlen(s) + 1));
+        }
+        return CFBridgingRetain([gActiveSpoofProfile.serialNumber copy]);
+    }
+    if (CFStringCompare(key, CFSTR("model"), 0) == kCFCompareEqualTo &&
+        gActiveSpoofProfile.hardwareMachine.length > 0) {
+        const char *m = gActiveSpoofProfile.hardwareMachine.UTF8String;
+        return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)m, (CFIndex)(strlen(m) + 1));
+    }
+    if (CFStringCompare(key, CFSTR("target-type"), 0) == kCFCompareEqualTo &&
+        gActiveSpoofProfile.hardwareModel.length > 0) {
+        const char *t = gActiveSpoofProfile.hardwareModel.UTF8String;
+        return CFDataCreate(kCFAllocatorDefault, (const UInt8 *)t, (CFIndex)(strlen(t) + 1));
+    }
+    return NULL;
+}
+
+static CFTypeRef (*orig_IORegistryEntryCreateCFProperty)(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
+static CFTypeRef hook_IORegistryEntryCreateCFProperty(uint32_t entry, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
+    CFTypeRef rep = tv_ioRegistryReplacement(key);
+    if (rep) return rep;
     return orig_IORegistryEntryCreateCFProperty ? orig_IORegistryEntryCreateCFProperty(entry, key, allocator, options) : NULL;
+}
+
+static CFTypeRef (*orig_IORegistryEntrySearchCFProperty)(uint32_t entry, const char *plane, CFStringRef key, CFAllocatorRef allocator, uint32_t options);
+static CFTypeRef hook_IORegistryEntrySearchCFProperty(uint32_t entry, const char *plane, CFStringRef key, CFAllocatorRef allocator, uint32_t options) {
+    CFTypeRef rep = tv_ioRegistryReplacement(key);
+    if (rep) return rep;
+    return orig_IORegistryEntrySearchCFProperty ? orig_IORegistryEntrySearchCFProperty(entry, plane, key, allocator, options) : NULL;
 }
 
 static CFDictionaryRef (*orig_CFCopySystemVersionDictionary)(void);
@@ -222,12 +328,49 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
     }
     return %orig;
 }
+
+- (id)_deviceInfoForKey:(NSString *)key {
+    NSString *val = tv_gestaltStringForKey(key);
+    if (val.length > 0) {
+        return val;
+    }
+    return %orig;
+}
 %end
 
 %hook NSProcessInfo
 - (NSString *)operatingSystemVersionString {
     if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0 && gActiveSpoofProfile.buildVersion.length > 0) {
         return [NSString stringWithFormat:@"Version %@ (Build %@)", gActiveSpoofProfile.systemVersion, gActiveSpoofProfile.buildVersion];
+    }
+    return %orig;
+}
+
+- (NSOperatingSystemVersion)operatingSystemVersion {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0) {
+        NSArray<NSString *> *parts = [gActiveSpoofProfile.systemVersion componentsSeparatedByString:@"."];
+        NSOperatingSystemVersion ver = {0, 0, 0};
+        if (parts.count >= 1) ver.majorVersion = parts[0].integerValue;
+        if (parts.count >= 2) ver.minorVersion = parts[1].integerValue;
+        if (parts.count >= 3) ver.patchVersion = parts[2].integerValue;
+        if (ver.majorVersion > 0) return ver;
+    }
+    return %orig;
+}
+
+- (BOOL)isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion)version {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.systemVersion.length > 0) {
+        NSOperatingSystemVersion cur = [self operatingSystemVersion];
+        if (cur.majorVersion != version.majorVersion) return cur.majorVersion > version.majorVersion;
+        if (cur.minorVersion != version.minorVersion) return cur.minorVersion > version.minorVersion;
+        return cur.patchVersion >= version.patchVersion;
+    }
+    return %orig;
+}
+
+- (NSString *)hostName {
+    if (gActiveSpoofProfile.spoofEnabled && gActiveSpoofProfile.deviceName.length > 0) {
+        return gActiveSpoofProfile.deviceName;
     }
     return %orig;
 }
@@ -275,6 +418,27 @@ static CFDictionaryRef hook_CFCopySystemVersionDictionary(void) {
         value.length > 0) {
         %orig(tv_spoofedUserAgentFromOriginal(value, gActiveSpoofProfile.systemVersion, gIsSafariProcess), field);
         return;
+    }
+    %orig;
+}
+
+- (void)setAllHTTPHeaderFields:(NSDictionary<NSString *, NSString *> *)headerFields {
+    if (gActiveSpoofProfile.spoofEnabled &&
+        gActiveSpoofProfile.systemVersion.length > 0 &&
+        [headerFields isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *mut = [headerFields mutableCopy];
+        BOOL changed = NO;
+        for (NSString *k in headerFields) {
+            if ([k caseInsensitiveCompare:@"User-Agent"] == NSOrderedSame &&
+                [headerFields[k] isKindOfClass:[NSString class]]) {
+                mut[k] = tv_spoofedUserAgentFromOriginal(headerFields[k], gActiveSpoofProfile.systemVersion, gIsSafariProcess);
+                changed = YES;
+            }
+        }
+        if (changed) {
+            %orig(mut);
+            return;
+        }
     }
     %orig;
 }
@@ -516,12 +680,24 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
         MSHookFunction((void *)uname, (void *)hook_uname, (void **)&orig_uname);
         MSHookFunction((void *)sysctlbyname, (void *)hook_sysctlbyname, (void **)&orig_sysctlbyname);
         MSHookFunction((void *)sysctl, (void *)hook_sysctl, (void **)&orig_sysctl);
+        void *rawSysctl = dlsym(RTLD_DEFAULT, "__sysctl");
+        if (rawSysctl && rawSysctl != (void *)sysctl) {
+            MSHookFunction(rawSysctl, (void *)hook___sysctl, (void **)&orig___sysctl);
+        }
 
         void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
         if (mgHandle) {
             void *mgSym = dlsym(mgHandle, "MGCopyAnswer");
             if (mgSym) {
                 MSHookFunction(mgSym, (void *)hook_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
+            }
+            void *mgErrSym = dlsym(mgHandle, "MGCopyAnswerWithError");
+            if (mgErrSym) {
+                MSHookFunction(mgErrSym, (void *)hook_MGCopyAnswerWithError, (void **)&orig_MGCopyAnswerWithError);
+            }
+            void *mgStrSym = dlsym(mgHandle, "MGGetStringAnswer");
+            if (mgStrSym) {
+                MSHookFunction(mgStrSym, (void *)hook_MGGetStringAnswer, (void **)&orig_MGGetStringAnswer);
             }
         }
 
@@ -530,6 +706,10 @@ static TVDeviceProfile *tv_loadProfileAtPath(NSString *path) {
             void *ioSym = dlsym(ioHandle, "IORegistryEntryCreateCFProperty");
             if (ioSym) {
                 MSHookFunction(ioSym, (void *)hook_IORegistryEntryCreateCFProperty, (void **)&orig_IORegistryEntryCreateCFProperty);
+            }
+            void *ioSearchSym = dlsym(ioHandle, "IORegistryEntrySearchCFProperty");
+            if (ioSearchSym) {
+                MSHookFunction(ioSearchSym, (void *)hook_IORegistryEntrySearchCFProperty, (void **)&orig_IORegistryEntrySearchCFProperty);
             }
         }
 

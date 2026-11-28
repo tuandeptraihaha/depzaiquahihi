@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <spawn.h>
 #import <sys/sysctl.h>
+#import <sys/utsname.h>
 #import <sys/stat.h>
 #import <sys/wait.h>
 #import <fts.h>
@@ -1471,16 +1472,29 @@ static int cmdGetDevice(int argc, const char *argv[]) {
     NSString *dataPath = [NSString stringWithUTF8String:argv[2]];
     NSString *profilePath = [dataPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
     NSData *data = [NSData dataWithContentsOfFile:profilePath];
-    if (!data) {
-        printJSON(@{@"ok": @YES, @"profile": [NSNull null]});
-        return 0;
+    id profileJson = [NSNull null];
+    if (data) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([parsed isKindOfClass:[NSDictionary class]]) {
+            profileJson = parsed;
+        }
     }
-    id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if ([json isKindOfClass:[NSDictionary class]]) {
-        printJSON(@{@"ok": @YES, @"profile": json});
-    } else {
-        printJSON(@{@"ok": @YES, @"profile": [NSNull null]});
+
+    NSString *markerPath = [dataPath stringByAppendingPathComponent:@"Library/Preferences/com.tikvault.tweak_active.json"];
+    NSData *markerData = [NSData dataWithContentsOfFile:markerPath];
+    id markerJson = [NSNull null];
+    if (markerData) {
+        id parsedMarker = [NSJSONSerialization JSONObjectWithData:markerData options:0 error:nil];
+        if ([parsedMarker isKindOfClass:[NSDictionary class]]) {
+            markerJson = parsedMarker;
+        }
     }
+
+    printJSON(@{
+        @"ok": @YES,
+        @"profile": profileJson,
+        @"tweakActive": markerJson
+    });
     return 0;
 }
 
@@ -1631,8 +1645,44 @@ static int cmdListBackups(int argc, const char *argv[]) {
     return 0;
 }
 
+static TVDeviceProfile *realHardwareProfileSnapshot(void) {
+    TVDeviceProfile *p = [[TVDeviceProfile alloc] init];
+    p.spoofEnabled = NO;
+    p.applyToGlobalSystem = NO;
+
+    struct utsname u;
+    memset(&u, 0, sizeof(u));
+    NSString *machine = @"iPhone";
+    NSString *nodeName = @"iPhone";
+    if (uname(&u) == 0) {
+        if (strlen(u.machine) > 0) machine = [NSString stringWithUTF8String:u.machine];
+        if (strlen(u.nodename) > 0) nodeName = [NSString stringWithUTF8String:u.nodename];
+    }
+    p.hardwareMachine = machine;
+    p.deviceName = nodeName;
+    p.marketingName = machine;
+    for (TVDevicePreset *preset in [TVDeviceProfile allDevicePresets]) {
+        if ([preset.hardwareMachine isEqualToString:machine]) {
+            p.marketingName = preset.marketingName;
+            p.hardwareModel = preset.hardwareModel;
+            break;
+        }
+    }
+
+    NSDictionary *sysVerDict = [NSDictionary dictionaryWithContentsOfFile:@"/System/Library/CoreServices/SystemVersion.plist"];
+    if ([sysVerDict isKindOfClass:[NSDictionary class]]) {
+        if ([sysVerDict[@"ProductVersion"] isKindOfClass:[NSString class]]) {
+            p.systemVersion = sysVerDict[@"ProductVersion"];
+        }
+        if ([sysVerDict[@"ProductBuildVersion"] isKindOfClass:[NSString class]]) {
+            p.buildVersion = sysVerDict[@"ProductBuildVersion"];
+        }
+    }
+    return p;
+}
+
 static int cmdQuickBackup(int argc, const char *argv[]) {
-    // Args: quick-backup <bundleID> <profileName> <includeCaches:0|1>
+    // Args: quick-backup <bundleID> <profileName> <includeCaches:0|1> [optionalDeviceB64]
     if (argc < 5) {
         printJSON(@{@"ok": @NO, @"error": @"Usage: quick-backup <bundleID> <profileName> <includeCaches>"});
         return 1;
@@ -1694,13 +1744,32 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
         archiveDirectoryReliable(tarBin, safariData, safariArchive, includeCaches, nil);
     }
 
-    // 3) Snapshot Device Profile attached to this app
+    // 3) Snapshot Device Profile attached to this app (container -> global -> optional UI -> real hardware)
     TVDeviceProfile *devProfile = nil;
     NSString *devSrc = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
     NSData *devData = [NSData dataWithContentsOfFile:devSrc];
+    if (!devData && [fm fileExistsAtPath:kTVGlobalDeviceProfileFile]) {
+        devData = [NSData dataWithContentsOfFile:kTVGlobalDeviceProfileFile];
+    }
     if (devData) {
         NSDictionary *devDict = [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil];
         devProfile = [TVDeviceProfile fromDictionary:devDict];
+    }
+    if (!devProfile && argc >= 6 && strlen(argv[5]) > 0) {
+        NSString *optB64 = [NSString stringWithUTF8String:argv[5]];
+        NSData *optRaw = [[NSData alloc] initWithBase64EncodedString:optB64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        NSDictionary *optDict = optRaw ? [NSJSONSerialization JSONObjectWithData:optRaw options:0 error:nil] : nil;
+        TVDeviceProfile *optProf = [TVDeviceProfile fromDictionary:optDict];
+        if (optProf && optProf.spoofEnabled) {
+            devProfile = optProf;
+            devData = optRaw;
+        }
+    }
+    if (!devProfile) {
+        devProfile = realHardwareProfileSnapshot();
+        devData = [NSJSONSerialization dataWithJSONObject:[devProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+    }
+    if (devData.length > 0) {
         [devData writeToFile:[outDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile] atomically:YES];
     }
 
@@ -1832,30 +1901,28 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
     // Restore device profile associated with this backup (or clear if backup was from unspoofed device)
     NSString *targetDevPath = [app.dataContainerPath stringByAppendingPathComponent:kTVContainerDeviceProfileRelPath];
     NSString *bakDevPath = [backupDir stringByAppendingPathComponent:kTVBackupDeviceProfileFile];
+    [fm removeItemAtPath:[app.dataContainerPath stringByAppendingPathComponent:@"Library/Preferences/com.tikvault.tweak_active.json"] error:nil];
+
+    TVDeviceProfile *restoredProfile = nil;
+    NSData *restoredDevData = nil;
     if ([fm fileExistsAtPath:bakDevPath]) {
         NSData *devData = [NSData dataWithContentsOfFile:bakDevPath];
-        if (devData.length > 0) {
-            NSString *prefsDir = [targetDevPath stringByDeletingLastPathComponent];
-            [fm createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
-            [devData writeToFile:targetDevPath atomically:YES];
-            lchown(prefsDir.fileSystemRepresentation, 501, 501);
-            lchown(targetDevPath.fileSystemRepresentation, 501, 501);
-            chmod(targetDevPath.fileSystemRepresentation, 0644);
-            NSDictionary *devDict = [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil];
-            TVDeviceProfile *p = [TVDeviceProfile fromDictionary:devDict];
-            syncGlobalAndSafariProfile(devData, p ? p.applyToGlobalSystem : YES);
-        }
+        NSDictionary *devDict = devData ? [NSJSONSerialization JSONObjectWithData:devData options:0 error:nil] : nil;
+        restoredProfile = [TVDeviceProfile fromDictionary:devDict];
+        restoredDevData = devData;
     } else if (backup.deviceProfile) {
-        NSData *devData = [NSJSONSerialization dataWithJSONObject:[backup.deviceProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
-        if (devData.length > 0) {
-            NSString *prefsDir = [targetDevPath stringByDeletingLastPathComponent];
-            [fm createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
-            [devData writeToFile:targetDevPath atomically:YES];
-            lchown(prefsDir.fileSystemRepresentation, 501, 501);
-            lchown(targetDevPath.fileSystemRepresentation, 501, 501);
-            chmod(targetDevPath.fileSystemRepresentation, 0644);
-            syncGlobalAndSafariProfile(devData, backup.deviceProfile.applyToGlobalSystem);
-        }
+        restoredProfile = backup.deviceProfile;
+        restoredDevData = [NSJSONSerialization dataWithJSONObject:[restoredProfile toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+    }
+
+    if (restoredProfile && restoredProfile.spoofEnabled && restoredDevData.length > 0) {
+        NSString *prefsDir = [targetDevPath stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:prefsDir withIntermediateDirectories:YES attributes:nil error:nil];
+        [restoredDevData writeToFile:targetDevPath atomically:YES];
+        lchown(prefsDir.fileSystemRepresentation, 501, 501);
+        lchown(targetDevPath.fileSystemRepresentation, 501, 501);
+        chmod(targetDevPath.fileSystemRepresentation, 0644);
+        syncGlobalAndSafariProfile(restoredDevData, restoredProfile.applyToGlobalSystem);
     } else {
         [fm removeItemAtPath:targetDevPath error:nil];
         syncGlobalAndSafariProfile(nil, NO);
@@ -1870,7 +1937,8 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
     printJSON(@{
         @"ok": @YES,
         @"bundleIdentifier": app.bundleIdentifier,
-        @"restoredDevice": @(backup.deviceProfile != nil),
+        @"restoredDevice": @(restoredProfile != nil && restoredProfile.spoofEnabled),
+        @"restoredProfile": restoredProfile ? [restoredProfile toDictionary] : [NSNull null],
         @"kcRequest": @{
             @"app": [app toDictionary],
             @"discoveredGroups": discoveredGroups,

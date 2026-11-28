@@ -69,6 +69,7 @@ extern char **environ;
 @property (nonatomic, assign) NSInteger selectedPresetIndex;
 @property (nonatomic, assign) NSInteger selectedIOSIndex;
 @property (nonatomic, assign) BOOL installed;
+@property (nonatomic, strong, nullable) NSDictionary *tweakActiveInfo;
 
 @end
 
@@ -773,10 +774,14 @@ extern char **environ;
         }
 
         TVDeviceProfile *activeDev = nil;
+        NSDictionary *tweakActive = nil;
         if (chosen.dataContainerPath.length > 0) {
             NSDictionary *devRes = [self runHelper:@[@"get-device", chosen.dataContainerPath]];
             if ([devRes[@"ok"] boolValue] && [devRes[@"profile"] isKindOfClass:[NSDictionary class]]) {
                 activeDev = [TVDeviceProfile fromDictionary:devRes[@"profile"]];
+            }
+            if ([devRes[@"tweakActive"] isKindOfClass:[NSDictionary class]]) {
+                tweakActive = devRes[@"tweakActive"];
             }
         }
 
@@ -785,6 +790,7 @@ extern char **environ;
             self.apps = tikApps;
             self.selectedApp = chosen;
             self.backups = bakList;
+            self.tweakActiveInfo = tweakActive;
             if (activeDev) {
                 self.editingProfile = activeDev;
             } else {
@@ -802,7 +808,19 @@ extern char **environ;
     } else {
         self.appBadgeLabel.text = @"Không tìm thấy app TikTok";
     }
-    self.deviceSummaryLabel.text = [self.editingProfile shortSummary];
+    NSString *baseSummary = [self.editingProfile shortSummary];
+    if (self.editingProfile.spoofEnabled) {
+        if (self.tweakActiveInfo) {
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"%@ • ✅ Tweak ON", baseSummary];
+            self.deviceSummaryLabel.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.65 alpha:1.0];
+        } else {
+            self.deviceSummaryLabel.text = [NSString stringWithFormat:@"%@ • ⚠️ Mở TikTok (hoặc bật inject RootHide)", baseSummary];
+            self.deviceSummaryLabel.textColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.25 alpha:1.0];
+        }
+    } else {
+        self.deviceSummaryLabel.text = baseSummary;
+        self.deviceSummaryLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+    }
     self.backupDeviceNoteLabel.text = [NSString stringWithFormat:@"Device sẽ lưu kèm: %@", [self.editingProfile shortSummary]];
     [self syncDeviceFieldsFromProfile];
 }
@@ -925,9 +943,11 @@ extern char **environ;
             BOOL dbOk = dbWipeRes && [dbWipeRes[@"ok"] boolValue];
             BOOL kcOk = !kcRes || [kcRes[@"ok"] boolValue] || dbOk;
             if ([res[@"ok"] boolValue] && kcOk) {
+                self.tweakActiveInfo = nil;
                 [self updateHeaderAndFields];
                 [self showToast:@"Đã đổi thiết bị & xóa sạch TikTok + Safari + Keychain! Tự mở TikTok nhé."];
             } else if ([res[@"ok"] boolValue] && !kcOk) {
+                self.tweakActiveInfo = nil;
                 [self updateHeaderAndFields];
                 [self showErrorPopup:@"Cảnh báo xóa Keychain" message:kcRes[@"error"] ?: @"Keychain wipe lỗi"];
             } else {
@@ -965,9 +985,15 @@ extern char **environ;
     NSString *incCache = self.skipCacheSwitch.isOn ? @"0" : @"1";
     NSString *bundleID = self.selectedApp.bundleIdentifier;
 
+    NSString *optDevB64 = @"";
+    if (self.editingProfile.spoofEnabled) {
+        NSData *devJson = [NSJSONSerialization dataWithJSONObject:[self.editingProfile toDictionary] options:0 error:nil];
+        if (devJson) optDevB64 = [devJson base64EncodedStringWithOptions:0];
+    }
+
     [self setBusy:YES text:@"Đang backup Data + Keychain + Device..."];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        NSDictionary *res = [self runHelper:@[@"quick-backup", bundleID, name, incCache]];
+        NSDictionary *res = [self runHelper:@[@"quick-backup", bundleID, name, incCache, optDevB64]];
         NSDictionary *kcRes = nil;
         if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
             kcRes = [self runKeychainCommand:@"export" kcRequest:res[@"kcRequest"]];
@@ -980,7 +1006,11 @@ extern char **environ;
                     [self showErrorPopup:@"Backup xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain export lỗi"];
                 } else {
                     NSInteger kcCount = kcRes ? [kcRes[@"count"] integerValue] : 0;
-                    [self showToast:[NSString stringWithFormat:@"Backup thành công! (%ld Keychain)", (long)kcCount]];
+                    TVDeviceProfile *snapDev = [res[@"backup"][@"deviceProfile"] isKindOfClass:[NSDictionary class]]
+                        ? [TVDeviceProfile fromDictionary:res[@"backup"][@"deviceProfile"]]
+                        : nil;
+                    NSString *devDesc = snapDev ? [snapDev shortSummary] : [self.editingProfile shortSummary];
+                    [self showToast:[NSString stringWithFormat:@"Backup thành công! (%ld Keychain)\n%@", (long)kcCount, devDesc]];
                 }
                 self.tabControl.selectedSegmentIndex = 0;
                 [self showActiveTab:0];
@@ -1106,7 +1136,17 @@ extern char **environ;
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
-                [self showToast:@"Restore thành công!"];
+                TVDeviceProfile *restoredProf = [res[@"restoredProfile"] isKindOfClass:[NSDictionary class]]
+                    ? [TVDeviceProfile fromDictionary:res[@"restoredProfile"]]
+                    : nil;
+                if (restoredProf) {
+                    self.editingProfile = restoredProf;
+                } else {
+                    self.editingProfile.spoofEnabled = NO;
+                }
+                self.tweakActiveInfo = nil;
+                [self updateHeaderAndFields];
+                [self showToast:[NSString stringWithFormat:@"Restore thành công!\nDevice: %@", [self.editingProfile shortSummary]]];
                 [self closeMenu];
                 [self launchBundleID:targetBundle];
             } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {

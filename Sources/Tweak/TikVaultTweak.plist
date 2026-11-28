@@ -8,6 +8,13 @@
 		<array>
 			<string>com.apple.springboard</string>
 			<string>com.apple.UIKit</string>
+			<string>com.apple.Preferences</string>
+			<string>com.apple.mobilesafari</string>
+			<string>com.apple.SafariViewService</string>
+			<string>com.ss.iphone.ugc.Ame</string>
+			<string>com.zhiliaoapp.musically</string>
+			<string>com.ss.iphone.ugc.Aweme</string>
+			<string>com.ss.iphone.ugc.Trill</string>
 		</array>
 	</dict>
 </dict>
