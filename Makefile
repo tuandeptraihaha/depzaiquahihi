@@ -8,7 +8,7 @@ else
 TARGET = iphone:clang:latest:12.0
 endif
 
-PACKAGE_VERSION = 1.2.0
+PACKAGE_VERSION = 1.2.1
 
 include $(THEOS)/makefiles/common.mk
 
@@ -20,12 +20,15 @@ TikVault_FILES = \
 	Sources/App/TVMainViewController.m \
 	Sources/App/TVAppPickerViewController.m \
 	Sources/App/TVDeviceEditorViewController.m \
+	Sources/App/TVChannelsViewController.m \
 	Sources/App/TVAppScanner.m \
 	Sources/App/TVBackupController.m \
 	Sources/Shared/TVAppModel.m \
 	Sources/Shared/TVBackupModel.m \
 	Sources/Shared/TVDeviceProfile.m \
-	Sources/Shared/TVKeychainManager.m
+	Sources/Shared/TVKeychainManager.m \
+	Sources/Shared/TVChannelModel.m \
+	Sources/Shared/TVMailTMClient.m
 
 TikVault_CFLAGS = -fobjc-arc -ISources/Shared -Wno-deprecated-declarations
 TikVault_FRAMEWORKS = UIKit Foundation Security

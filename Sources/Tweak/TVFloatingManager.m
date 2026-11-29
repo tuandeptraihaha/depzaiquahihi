@@ -3,6 +3,8 @@
 #import "../Shared/TVAppModel.h"
 #import "../Shared/TVBackupModel.h"
 #import "../Shared/TVDeviceProfile.h"
+#import "../Shared/TVChannelModel.h"
+#import "../Shared/TVMailTMClient.h"
 #import <spawn.h>
 #import <sys/wait.h>
 #import <unistd.h>
@@ -58,6 +60,13 @@ extern char **environ;
 @property (nonatomic, strong) UITextField *backupNameField;
 @property (nonatomic, strong) UISwitch *skipCacheSwitch;
 @property (nonatomic, strong) UILabel *backupDeviceNoteLabel;
+// Tab 3: Kênh TikTok
+@property (nonatomic, strong) UIView *channelsPaneView;
+@property (nonatomic, strong) UITextField *channelCodeField;
+@property (nonatomic, strong) UILabel *channelCodeHintLabel;
+@property (nonatomic, strong) UITableView *channelsTableView;
+@property (nonatomic, strong) UIView *channelImportOverlay;
+@property (nonatomic, strong) UITextView *channelImportTextView;
 
 @property (nonatomic, strong) UIView *busyOverlay;
 @property (nonatomic, strong) UILabel *busyLabel;
@@ -65,6 +74,7 @@ extern char **environ;
 @property (nonatomic, strong) NSArray<TVAppModel *> *apps;
 @property (nonatomic, strong, nullable) TVAppModel *selectedApp;
 @property (nonatomic, strong) NSArray<TVBackupModel *> *backups;
+@property (nonatomic, strong) NSMutableArray<TVChannelModel *> *channels;
 @property (nonatomic, strong) TVDeviceProfile *editingProfile;
 @property (nonatomic, assign) NSInteger selectedPresetIndex;
 @property (nonatomic, assign) NSInteger selectedIOSIndex;
@@ -89,6 +99,7 @@ extern char **environ;
     if (self) {
         _apps = @[];
         _backups = @[];
+        _channels = [NSMutableArray array];
         _editingProfile = [TVDeviceProfile randomProfileWithPreset:nil iosVersion:nil];
     }
     return self;
@@ -397,8 +408,8 @@ extern char **environ;
     self.deviceSummaryLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
     [card addSubview:self.deviceSummaryLabel];
 
-    // 3 Tabs: Restore | Change Device | Backup
-    self.tabControl = [[UISegmentedControl alloc] initWithItems:@[@"Restore", @"Change Device", @"Backup"]];
+    // 4 Tabs: Restore | Device | Backup | Kênh
+    self.tabControl = [[UISegmentedControl alloc] initWithItems:@[@"Restore", @"Device", @"Backup", @"Kênh"]];
     self.tabControl.frame = CGRectMake(14, 90, cardW - 28, 32);
     self.tabControl.selectedSegmentIndex = 0;
     [self.tabControl addTarget:self action:@selector(tabChanged:) forControlEvents:UIControlEventValueChanged];
@@ -411,6 +422,8 @@ extern char **environ;
     [self buildRestoreTabInFrame:self.contentContainer.bounds];
     [self buildDeviceTabInFrame:self.contentContainer.bounds];
     [self buildBackupTabInFrame:self.contentContainer.bounds];
+    [self buildChannelsTabInFrame:self.contentContainer.bounds];
+    [self buildChannelImportOverlayInCard:card];
 
     // Busy overlay
     self.busyOverlay = [[UIView alloc] initWithFrame:card.bounds];
@@ -646,6 +659,139 @@ extern char **environ;
     self.backupPaneView = v;
 }
 
+- (void)buildChannelsTabInFrame:(CGRect)frame {
+    UIView *v = [[UIView alloc] initWithFrame:frame];
+    CGFloat w = frame.size.width;
+    CGFloat h = frame.size.height;
+
+    UIButton *importBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    importBtn.frame = CGRectMake(14, 4, w - 102, 32);
+    importBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.20];
+    importBtn.layer.cornerRadius = 8;
+    [importBtn setTitle:@"+ Nhập Kênh (id|pass|mail|pass)" forState:UIControlStateNormal];
+    [importBtn setTitleColor:[UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0] forState:UIControlStateNormal];
+    importBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    importBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
+    [importBtn addTarget:self action:@selector(openChannelImportOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:importBtn];
+
+    UIButton *clearAllBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    clearAllBtn.frame = CGRectMake(w - 82, 4, 68, 32);
+    clearAllBtn.backgroundColor = [UIColor colorWithRed:1.0 green:0.25 blue:0.35 alpha:0.18];
+    clearAllBtn.layer.cornerRadius = 8;
+    [clearAllBtn setTitle:@"Xóa hết" forState:UIControlStateNormal];
+    [clearAllBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.48 alpha:1.0] forState:UIControlStateNormal];
+    clearAllBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightSemibold];
+    [clearAllBtn addTarget:self action:@selector(clearAllChannels) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:clearAllBtn];
+
+    // Dedicated OTP Code + Copy Code box (mail.tm)
+    UIView *codeBox = [[UIView alloc] initWithFrame:CGRectMake(14, 42, w - 28, 56)];
+    codeBox.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.06];
+    codeBox.layer.cornerRadius = 10;
+    codeBox.layer.borderWidth = 1.0;
+    codeBox.layer.borderColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.45].CGColor;
+
+    self.channelCodeField = [self makeFieldWithFrame:CGRectMake(8, 6, codeBox.bounds.size.width - 94, 28) placeholder:@"Mã mail.tm hiện tại..."];
+    self.channelCodeField.font = [UIFont monospacedDigitSystemFontOfSize:14 weight:UIFontWeightBold];
+    self.channelCodeField.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    [codeBox addSubview:self.channelCodeField];
+
+    UIButton *copyCodeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    copyCodeBtn.frame = CGRectMake(codeBox.bounds.size.width - 80, 6, 72, 28);
+    copyCodeBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    copyCodeBtn.layer.cornerRadius = 7;
+    [copyCodeBtn setTitle:@"Copy Mã" forState:UIControlStateNormal];
+    [copyCodeBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    copyCodeBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    [copyCodeBtn addTarget:self action:@selector(copyActiveChannelCode) forControlEvents:UIControlEventTouchUpInside];
+    [codeBox addSubview:copyCodeBtn];
+
+    self.channelCodeHintLabel = [[UILabel alloc] initWithFrame:CGRectMake(8, 37, codeBox.bounds.size.width - 16, 15)];
+    self.channelCodeHintLabel.font = [UIFont systemFontOfSize:10.5];
+    self.channelCodeHintLabel.textColor = [UIColor colorWithWhite:0.65 alpha:1.0];
+    self.channelCodeHintLabel.text = @"Bấm Lấy mã trên kênh để nhận OTP từ mail.tm";
+    [codeBox addSubview:self.channelCodeHintLabel];
+    [v addSubview:codeBox];
+
+    self.channelsTableView = [[UITableView alloc] initWithFrame:CGRectMake(0, 104, w, h - 104) style:UITableViewStylePlain];
+    self.channelsTableView.backgroundColor = [UIColor clearColor];
+    self.channelsTableView.separatorColor = [UIColor colorWithWhite:1.0 alpha:0.1];
+    self.channelsTableView.dataSource = self;
+    self.channelsTableView.delegate = self;
+    [v addSubview:self.channelsTableView];
+
+    [self.contentContainer addSubview:v];
+    self.channelsPaneView = v;
+}
+
+- (void)buildChannelImportOverlayInCard:(UIView *)card {
+    UIView *ov = [[UIView alloc] initWithFrame:card.bounds];
+    ov.backgroundColor = [[UIColor colorWithRed:0.07 green:0.08 blue:0.12 alpha:1.0] colorWithAlphaComponent:0.98];
+    ov.hidden = YES;
+    CGFloat w = card.bounds.size.width;
+    CGFloat h = card.bounds.size.height;
+
+    UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 14, w - 28, 22)];
+    title.text = @"Nhập list kênh (1 dòng / kênh)";
+    title.font = [UIFont systemFontOfSize:14 weight:UIFontWeightBold];
+    title.textColor = [UIColor whiteColor];
+    [ov addSubview:title];
+
+    UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(14, 38, w - 28, 30)];
+    sub.text = @"Định dạng: id|pass|mail|passmail\nhoặc id pass mail passmail";
+    sub.numberOfLines = 2;
+    sub.font = [UIFont systemFontOfSize:11];
+    sub.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.9];
+    [ov addSubview:sub];
+
+    UITextView *tv = [[UITextView alloc] initWithFrame:CGRectMake(14, 74, w - 28, h - 134)];
+    tv.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
+    tv.textColor = [UIColor whiteColor];
+    tv.font = [UIFont systemFontOfSize:12];
+    tv.layer.cornerRadius = 10;
+    tv.autocorrectionType = UITextAutocorrectionTypeNo;
+    tv.autocapitalizationType = UITextAutocapitalizationTypeNone;
+    [ov addSubview:tv];
+    self.channelImportTextView = tv;
+
+    CGFloat btnY = h - 48;
+    CGFloat bw = floor((w - 40) / 3.0);
+
+    UIButton *pasteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    pasteBtn.frame = CGRectMake(14, btnY, bw, 36);
+    pasteBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    pasteBtn.layer.cornerRadius = 8;
+    [pasteBtn setTitle:@"Dán" forState:UIControlStateNormal];
+    [pasteBtn setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    pasteBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [pasteBtn addTarget:self action:@selector(pasteIntoImportBox) forControlEvents:UIControlEventTouchUpInside];
+    [ov addSubview:pasteBtn];
+
+    UIButton *saveBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    saveBtn.frame = CGRectMake(20 + bw, btnY, bw, 36);
+    saveBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    saveBtn.layer.cornerRadius = 8;
+    [saveBtn setTitle:@"Lưu List" forState:UIControlStateNormal];
+    [saveBtn setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+    saveBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+    [saveBtn addTarget:self action:@selector(confirmChannelImport) forControlEvents:UIControlEventTouchUpInside];
+    [ov addSubview:saveBtn];
+
+    UIButton *cancelBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    cancelBtn.frame = CGRectMake(26 + bw * 2, btnY, bw, 36);
+    cancelBtn.backgroundColor = [UIColor colorWithRed:1.0 green:0.25 blue:0.35 alpha:0.22];
+    cancelBtn.layer.cornerRadius = 8;
+    [cancelBtn setTitle:@"Đóng" forState:UIControlStateNormal];
+    [cancelBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.48 alpha:1.0] forState:UIControlStateNormal];
+    cancelBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    [cancelBtn addTarget:self action:@selector(closeChannelImportOverlay) forControlEvents:UIControlEventTouchUpInside];
+    [ov addSubview:cancelBtn];
+
+    [card addSubview:ov];
+    self.channelImportOverlay = ov;
+}
+
 #pragma mark - Menu Lifecycle & State
 
 - (void)openMenu {
@@ -658,6 +804,7 @@ extern char **environ;
 
 - (void)closeMenu {
     [self.overlayWindow endEditing:YES];
+    self.channelImportOverlay.hidden = YES;
     self.menuContainer.hidden = YES;
     self.floatingPill.hidden = NO;
     [self.overlayWindow resignKeyWindow];
@@ -696,6 +843,7 @@ extern char **environ;
     self.restoreTableView.hidden = (idx != 0);
     self.deviceScrollView.hidden = (idx != 1);
     self.backupPaneView.hidden = (idx != 2);
+    self.channelsPaneView.hidden = (idx != 3);
 }
 
 - (void)setBusy:(BOOL)busy text:(nullable NSString *)text {
@@ -799,11 +947,21 @@ extern char **environ;
             }
         }
 
+        NSMutableArray<TVChannelModel *> *chanList = [NSMutableArray array];
+        NSDictionary *chanRes = [self runHelper:@[@"get-channels"]];
+        if ([chanRes[@"ok"] boolValue] && [chanRes[@"channels"] isKindOfClass:[NSArray class]]) {
+            for (NSDictionary *cd in chanRes[@"channels"]) {
+                TVChannelModel *cm = [TVChannelModel fromDictionary:cd];
+                if (cm) [chanList addObject:cm];
+            }
+        }
+
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             self.apps = tikApps;
             self.selectedApp = chosen;
             self.backups = bakList;
+            self.channels = chanList;
             self.tweakActiveInfo = tweakActive;
             if (activeDev) {
                 self.editingProfile = activeDev;
@@ -812,6 +970,7 @@ extern char **environ;
             }
             [self updateHeaderAndFields];
             [self.restoreTableView reloadData];
+            [self.channelsTableView reloadData];
         });
     });
 }
@@ -1087,17 +1246,201 @@ extern char **environ;
     });
 }
 
-#pragma mark - Restore Table
+#pragma mark - Channels (mail.tm) Actions
+
+- (void)saveChannelsToDisk {
+    NSMutableArray<NSDictionary *> *dicts = [NSMutableArray arrayWithCapacity:self.channels.count];
+    for (TVChannelModel *m in self.channels) {
+        [dicts addObject:[m toDictionary]];
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:dicts options:0 error:nil];
+    if (!json) return;
+    NSString *b64 = [json base64EncodedStringWithOptions:0];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        [self runHelper:@[@"save-channels", b64]];
+    });
+}
+
+- (void)openChannelImportOverlay {
+    self.channelImportTextView.text = @"";
+    self.channelImportOverlay.hidden = NO;
+    [self.channelImportTextView becomeFirstResponder];
+}
+
+- (void)closeChannelImportOverlay {
+    [self.channelImportTextView resignFirstResponder];
+    self.channelImportOverlay.hidden = YES;
+}
+
+- (void)pasteIntoImportBox {
+    NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
+    if (clip.length > 0) {
+        self.channelImportTextView.text = clip;
+    } else {
+        [self showToast:@"Clipboard trống"];
+    }
+}
+
+- (void)confirmChannelImport {
+    NSArray<TVChannelModel *> *parsed = [TVChannelModel parseBulkText:self.channelImportTextView.text ?: @""];
+    if (parsed.count == 0) {
+        [self showToast:@"Định dạng: id|pass|mail|passmail"];
+        return;
+    }
+    [self.channels addObjectsFromArray:parsed];
+    [self saveChannelsToDisk];
+    [self.channelsTableView reloadData];
+    [self closeChannelImportOverlay];
+    [self showToast:[NSString stringWithFormat:@"Đã thêm %lu kênh!", (unsigned long)parsed.count]];
+}
+
+- (void)clearAllChannels {
+    if (self.channels.count == 0) return;
+    [self.channels removeAllObjects];
+    [self saveChannelsToDisk];
+    [self.channelsTableView reloadData];
+    [self showToast:@"Đã xóa toàn bộ danh sách kênh"];
+}
+
+- (void)copyActiveChannelCode {
+    if (self.channelCodeField.text.length == 0) {
+        [self showToast:@"Chưa có mã để copy"];
+        return;
+    }
+    [UIPasteboard generalPasteboard].string = self.channelCodeField.text;
+    [self showToast:[NSString stringWithFormat:@"Đã copy mã: %@", self.channelCodeField.text]];
+}
+
+- (void)channelCellActionTapped:(UIButton *)sender {
+    NSInteger row = sender.tag / 10;
+    NSInteger act = sender.tag % 10;
+    if (row < 0 || row >= (NSInteger)self.channels.count) return;
+    TVChannelModel *ch = self.channels[row];
+
+    if (act == 0) {
+        [UIPasteboard generalPasteboard].string = ch.tiktokID ?: @"";
+        [self showToast:[NSString stringWithFormat:@"Đã copy ID: %@", ch.tiktokID ?: @""]];
+    } else if (act == 1) {
+        [UIPasteboard generalPasteboard].string = ch.tiktokPass ?: @"";
+        [self showToast:[NSString stringWithFormat:@"Đã copy Pass của %@", ch.tiktokID ?: @""]];
+    } else if (act == 2) {
+        [UIPasteboard generalPasteboard].string = ch.mail ?: @"";
+        [self showToast:[NSString stringWithFormat:@"Đã copy Mail: %@", ch.mail ?: @""]];
+    } else if (act == 3) {
+        self.channelCodeHintLabel.text = [NSString stringWithFormat:@"Đang lấy mã mail.tm cho %@...", ch.mail];
+        [self setBusy:YES text:[NSString stringWithFormat:@"Đang lấy mã mail.tm\n%@...", ch.mail]];
+        [TVMailTMClient fetchLatestCodeForEmail:ch.mail password:ch.mailPass completion:^(NSString *code, NSString *subject, NSString *preview, NSString *errorMsg) {
+            [self setBusy:NO text:nil];
+            if (code.length > 0) {
+                ch.lastOTP = code;
+                ch.lastMailSubject = subject;
+                [self saveChannelsToDisk];
+                self.channelCodeField.text = code;
+                self.channelCodeHintLabel.text = [NSString stringWithFormat:@"%@ • %@", ch.tiktokID, subject ?: ch.mail];
+                [UIPasteboard generalPasteboard].string = code;
+                [self.channelsTableView reloadData];
+                [self showToast:[NSString stringWithFormat:@"Đã lấy & copy mã: %@", code]];
+            } else {
+                self.channelCodeHintLabel.text = errorMsg ?: @"Lỗi lấy mã";
+                [self showErrorPopup:@"Lấy mã mail.tm thất bại" message:errorMsg ?: @"Không tìm thấy mã"];
+            }
+        }];
+    } else if (act == 4) {
+        [self.channels removeObjectAtIndex:row];
+        [self saveChannelsToDisk];
+        [self.channelsTableView reloadData];
+    }
+}
+
+#pragma mark - Tables (Restore & Channels)
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    if (tableView == self.channelsTableView) {
+        return MAX(1, (NSInteger)self.channels.count);
+    }
     return MAX(1, (NSInteger)self.backups.count);
 }
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView == self.channelsTableView) {
+        return self.channels.count == 0 ? 64.0 : 88.0;
+    }
     return self.backups.count == 0 ? 60.0 : 68.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    if (tableView == self.channelsTableView) {
+        if (self.channels.count == 0) {
+            UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+            empty.backgroundColor = [UIColor clearColor];
+            empty.textLabel.text = @"Chưa có kênh nào (bấm + Nhập Kênh ở trên)";
+            empty.textLabel.textColor = [UIColor colorWithWhite:0.6 alpha:1.0];
+            empty.textLabel.font = [UIFont systemFontOfSize:12.5];
+            empty.textLabel.textAlignment = NSTextAlignmentCenter;
+            empty.selectionStyle = UITableViewCellSelectionStyleNone;
+            return empty;
+        }
+
+        static NSString *chCid = @"TVFloatingChannelCell";
+        UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:chCid];
+        if (!cell) {
+            cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:chCid];
+            cell.backgroundColor = [UIColor clearColor];
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        for (UIView *sub in cell.contentView.subviews) {
+            [sub removeFromSuperview];
+        }
+
+        TVChannelModel *ch = self.channels[indexPath.row];
+        CGFloat w = tableView.bounds.size.width;
+
+        UILabel *idLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, w - 50, 18)];
+        idLbl.text = [NSString stringWithFormat:@"ID: %@%@",
+                      ch.tiktokID.length ? ch.tiktokID : @"-",
+                      ch.lastOTP.length ? [NSString stringWithFormat:@"  [Mã: %@]", ch.lastOTP] : @""];
+        idLbl.textColor = [UIColor whiteColor];
+        idLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        [cell.contentView addSubview:idLbl];
+
+        UIButton *delBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        delBtn.frame = CGRectMake(w - 36, 4, 24, 24);
+        delBtn.tag = indexPath.row * 10 + 4;
+        [delBtn setTitle:@"✕" forState:UIControlStateNormal];
+        [delBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.45 blue:0.48 alpha:0.9] forState:UIControlStateNormal];
+        delBtn.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
+        [delBtn addTarget:self action:@selector(channelCellActionTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [cell.contentView addSubview:delBtn];
+
+        UILabel *mailLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 26, w - 28, 15)];
+        mailLbl.text = [NSString stringWithFormat:@"Mail: %@", ch.mail.length ? ch.mail : @"-"];
+        mailLbl.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.85];
+        mailLbl.font = [UIFont systemFontOfSize:11];
+        [cell.contentView addSubview:mailLbl];
+
+        CGFloat btnW = floor((w - 28 - 18) / 4.0);
+        NSArray *titles = @[@"Copy ID", @"Copy Pass", @"Copy Mail", @"Lấy mã"];
+        for (NSInteger i = 0; i < 4; i++) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            b.frame = CGRectMake(14 + i * (btnW + 6), 47, btnW, 30);
+            b.layer.cornerRadius = 7;
+            b.tag = indexPath.row * 10 + i;
+            [b setTitle:titles[i] forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont systemFontOfSize:11 weight:UIFontWeightBold];
+            b.titleLabel.adjustsFontSizeToFitWidth = YES;
+            if (i == 3) {
+                b.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+                [b setTitleColor:[UIColor blackColor] forState:UIControlStateNormal];
+            } else {
+                b.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+                [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+            }
+            [b addTarget:self action:@selector(channelCellActionTapped:) forControlEvents:UIControlEventTouchUpInside];
+            [cell.contentView addSubview:b];
+        }
+        return cell;
+    }
+
     if (self.backups.count == 0) {
         UITableViewCell *empty = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
         empty.backgroundColor = [UIColor clearColor];
@@ -1140,7 +1483,7 @@ extern char **environ;
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (self.backups.count == 0) return;
+    if (tableView == self.channelsTableView || self.backups.count == 0) return;
 
     TVBackupModel *b = self.backups[indexPath.row];
     NSString *targetBundle = self.selectedApp ? self.selectedApp.bundleIdentifier : b.bundleIdentifier;

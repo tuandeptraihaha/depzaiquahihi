@@ -1,6 +1,7 @@
 #import "TVMainViewController.h"
 #import "TVAppPickerViewController.h"
 #import "TVDeviceEditorViewController.h"
+#import "TVChannelsViewController.h"
 #import "TVAppScanner.h"
 #import "TVBackupController.h"
 
@@ -448,7 +449,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 5;
+    if (section == 1) return 6;
     return MAX(1, (NSInteger)self.backups.count);
 }
 
@@ -519,9 +520,13 @@
             cell.detailTextLabel.text = self.activeDeviceProfile ? [self.activeDeviceProfile shortSummary] : @"Đang dùng thông số máy gốc";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         } else if (indexPath.row == 2) {
+            cell.textLabel.text = @"Quản lý Kênh TikTok (mail.tm)";
+            cell.textLabel.textColor = [UIColor systemTealColor];
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"Mở TikTok";
             cell.textLabel.textColor = [UIColor systemGreenColor];
-        } else if (indexPath.row == 3) {
+        } else if (indexPath.row == 4) {
             cell.textLabel.text = @"Xóa Cookie & WebKit Safari";
             cell.textLabel.textColor = [UIColor systemOrangeColor];
         } else {
@@ -578,8 +583,12 @@
     } else if (indexPath.section == 1) {
         if (indexPath.row == 0) [self createBackupTapped];
         else if (indexPath.row == 1) [self openDeviceChangerTapped];
-        else if (indexPath.row == 2) [self launchSelectedAppTapped];
-        else if (indexPath.row == 3) [self clearSafariTapped];
+        else if (indexPath.row == 2) {
+            TVChannelsViewController *vc = [[TVChannelsViewController alloc] init];
+            [self.navigationController pushViewController:vc animated:YES];
+        }
+        else if (indexPath.row == 3) [self launchSelectedAppTapped];
+        else if (indexPath.row == 4) [self clearSafariTapped];
         else [self wipeSelectedAppTapped];
     } else if (indexPath.section == 2 && self.backups.count > 0) {
         [self presentBackupActionsForIndexPath:indexPath];

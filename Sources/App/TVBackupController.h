@@ -2,6 +2,7 @@
 #import "../Shared/TVAppModel.h"
 #import "../Shared/TVBackupModel.h"
 #import "../Shared/TVDeviceProfile.h"
+#import "../Shared/TVChannelModel.h"
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -34,6 +35,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (nullable NSURL *)exportBackupToShareableFile:(TVBackupModel *)backup error:(NSError **)error;
 + (nullable TVBackupModel *)importBackupFromFileURL:(NSURL *)fileURL error:(NSError **)error;
+
++ (NSArray<TVChannelModel *> *)loadChannels;
++ (BOOL)saveChannels:(NSArray<TVChannelModel *> *)channels error:(NSError **)error;
 
 @end
 

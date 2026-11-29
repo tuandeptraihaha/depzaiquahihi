@@ -2071,6 +2071,45 @@ static int cmdWipeKeychainDB(int argc, const char *argv[]) {
     return 0;
 }
 
+static int cmdGetChannels(void) {
+    NSData *data = [NSData dataWithContentsOfFile:kTVChannelsFile];
+    id arr = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    printJSON(@{
+        @"ok": @YES,
+        @"channels": [arr isKindOfClass:[NSArray class]] ? arr : @[]
+    });
+    return 0;
+}
+
+static int cmdSaveChannels(int argc, const char *argv[]) {
+    if (argc < 3) {
+        printJSON(@{@"ok": @NO, @"error": @"Missing base64 channels payload"});
+        return 1;
+    }
+    NSString *b64 = [NSString stringWithUTF8String:argv[2]];
+    NSData *raw = [[NSData alloc] initWithBase64EncodedString:b64 options:NSDataBase64DecodingIgnoreUnknownCharacters];
+    id parsed = raw ? [NSJSONSerialization JSONObjectWithData:raw options:0 error:nil] : nil;
+    if (![parsed isKindOfClass:[NSArray class]]) {
+        printJSON(@{@"ok": @NO, @"error": @"Invalid channels JSON array"});
+        return 1;
+    }
+    NSString *dirErr = nil;
+    if (!ensureDirRecursive(kTVBackupsRootDir, &dirErr)) {
+        printJSON(@{@"ok": @NO, @"error": dirErr ?: @"Cannot create root dir"});
+        return 1;
+    }
+    lchown(kTVBackupsRootDir.fileSystemRepresentation, 501, 501);
+    NSError *err = nil;
+    if (![raw writeToFile:kTVChannelsFile options:NSDataWritingAtomic error:&err]) {
+        printJSON(@{@"ok": @NO, @"error": err.localizedDescription ?: @"Cannot save channels"});
+        return 1;
+    }
+    lchown(kTVChannelsFile.fileSystemRepresentation, 501, 501);
+    chmod(kTVChannelsFile.fileSystemRepresentation, 0644);
+    printJSON(@{@"ok": @YES, @"count": @([(NSArray *)parsed count])});
+    return 0;
+}
+
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         signal(SIGPIPE, SIG_IGN);
@@ -2123,6 +2162,10 @@ int main(int argc, const char *argv[]) {
                 return cmdClearSafari();
             } else if ([cmd isEqualToString:@"wipe-kc-db"]) {
                 return cmdWipeKeychainDB(argc, argv);
+            } else if ([cmd isEqualToString:@"get-channels"]) {
+                return cmdGetChannels();
+            } else if ([cmd isEqualToString:@"save-channels"]) {
+                return cmdSaveChannels(argc, argv);
             } else {
                 printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
                 return 1;

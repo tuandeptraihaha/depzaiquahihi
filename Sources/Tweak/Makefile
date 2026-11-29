@@ -18,7 +18,9 @@ TikVaultTweak_FILES = \
 	TVFloatingManager.m \
 	../Shared/TVAppModel.m \
 	../Shared/TVBackupModel.m \
-	../Shared/TVDeviceProfile.m
+	../Shared/TVDeviceProfile.m \
+	../Shared/TVChannelModel.m \
+	../Shared/TVMailTMClient.m
 
 TikVaultTweak_CFLAGS = -fobjc-arc -I../Shared -ISources/Shared -Wno-deprecated-declarations
 TikVaultTweak_FRAMEWORKS = UIKit Foundation AdSupport WebKit CoreTelephony

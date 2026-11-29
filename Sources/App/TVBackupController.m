@@ -503,4 +503,37 @@ extern char **environ;
     return imported;
 }
 
++ (NSArray<TVChannelModel *> *)loadChannels {
+    NSDictionary *res = [self runHelperWithArguments:@[@"get-channels"] error:nil];
+    NSMutableArray<TVChannelModel *> *list = [NSMutableArray array];
+    if ([res[@"ok"] boolValue] && [res[@"channels"] isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *d in res[@"channels"]) {
+            TVChannelModel *m = [TVChannelModel fromDictionary:d];
+            if (m) [list addObject:m];
+        }
+        return list;
+    }
+    NSData *data = [NSData dataWithContentsOfFile:kTVChannelsFile];
+    NSArray *arr = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    if ([arr isKindOfClass:[NSArray class]]) {
+        for (NSDictionary *d in arr) {
+            TVChannelModel *m = [TVChannelModel fromDictionary:d];
+            if (m) [list addObject:m];
+        }
+    }
+    return list;
+}
+
++ (BOOL)saveChannels:(NSArray<TVChannelModel *> *)channels error:(NSError **)error {
+    NSMutableArray<NSDictionary *> *dicts = [NSMutableArray arrayWithCapacity:channels.count];
+    for (TVChannelModel *m in channels) {
+        [dicts addObject:[m toDictionary]];
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:dicts options:0 error:error];
+    if (!json) return NO;
+    NSString *b64 = [json base64EncodedStringWithOptions:0];
+    NSDictionary *res = [self runHelperWithArguments:@[@"save-channels", b64] error:error];
+    return res && [res[@"ok"] boolValue];
+}
+
 @end

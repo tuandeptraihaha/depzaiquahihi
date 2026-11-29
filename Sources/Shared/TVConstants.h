@@ -24,6 +24,7 @@ static NSString *const kTVBackupDeviceProfileFile = @"device_profile.json";
 static NSString *const kTVContainerDeviceProfileRelPath = @"Library/Preferences/com.tikvault.deviceprofile.json";
 static NSString *const kTVGlobalDeviceProfileFile = @"/var/mobile/Documents/TikVaultBackups/.global_deviceprofile.json";
 static NSString *const kTVSelectedBundlePrefFile = @"/var/mobile/Documents/TikVaultBackups/.selected_app.json";
+static NSString *const kTVChannelsFile = @"/var/mobile/Documents/TikVaultBackups/.channels.json";
 static NSString *const kTVExportFileExtension = @"tvbak";
 
 #endif /* TVConstants_h */
