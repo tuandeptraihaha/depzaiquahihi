@@ -665,18 +665,28 @@ extern char **environ;
     CGFloat h = frame.size.height;
 
     UIButton *importBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    importBtn.frame = CGRectMake(14, 4, w - 102, 32);
+    importBtn.frame = CGRectMake(14, 4, w - 184, 32);
     importBtn.backgroundColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.20];
     importBtn.layer.cornerRadius = 8;
-    [importBtn setTitle:@"+ Nhập Kênh (id|pass|mail|pass)" forState:UIControlStateNormal];
+    [importBtn setTitle:@"+ Nhập Kênh" forState:UIControlStateNormal];
     [importBtn setTitleColor:[UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0] forState:UIControlStateNormal];
     importBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
     importBtn.titleLabel.adjustsFontSizeToFitWidth = YES;
     [importBtn addTarget:self action:@selector(openChannelImportOverlay) forControlEvents:UIControlEventTouchUpInside];
     [v addSubview:importBtn];
 
+    UIButton *newMailBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+    newMailBtn.frame = CGRectMake(w - 164, 4, 78, 32);
+    newMailBtn.backgroundColor = [UIColor colorWithRed:0.20 green:0.70 blue:1.0 alpha:0.22];
+    newMailBtn.layer.cornerRadius = 8;
+    [newMailBtn setTitle:@"+ Mail.tm" forState:UIControlStateNormal];
+    [newMailBtn setTitleColor:[UIColor colorWithRed:0.45 green:0.85 blue:1.0 alpha:1.0] forState:UIControlStateNormal];
+    newMailBtn.titleLabel.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightBold];
+    [newMailBtn addTarget:self action:@selector(createFreshMailTMChannel) forControlEvents:UIControlEventTouchUpInside];
+    [v addSubview:newMailBtn];
+
     UIButton *clearAllBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    clearAllBtn.frame = CGRectMake(w - 82, 4, 68, 32);
+    clearAllBtn.frame = CGRectMake(w - 80, 4, 66, 32);
     clearAllBtn.backgroundColor = [UIColor colorWithRed:1.0 green:0.25 blue:0.35 alpha:0.18];
     clearAllBtn.layer.cornerRadius = 8;
     [clearAllBtn setTitle:@"Xóa hết" forState:UIControlStateNormal];
@@ -1294,6 +1304,28 @@ extern char **environ;
     [self showToast:[NSString stringWithFormat:@"Đã thêm %lu kênh!", (unsigned long)parsed.count]];
 }
 
+- (void)createFreshMailTMChannel {
+    [self setBusy:YES text:@"Đang tạo hộp thư mail.tm mới..."];
+    [TVMailTMClient createFreshAccountWithCompletion:^(NSString *email, NSString *password, NSString *errorMsg) {
+        [self setBusy:NO text:nil];
+        if (email.length > 0 && password.length > 0) {
+            TVChannelModel *m = [[TVChannelModel alloc] init];
+            m.tiktokID = email;
+            m.mail = email;
+            m.mailPass = password;
+            m.note = @"Mail.tm mới tạo";
+            [self.channels insertObject:m atIndex:0];
+            [self saveChannelsToDisk];
+            [self.channelsTableView reloadData];
+            [UIPasteboard generalPasteboard].string = email;
+            self.channelCodeHintLabel.text = [NSString stringWithFormat:@"Đã tạo & copy: %@", email];
+            [self showToast:[NSString stringWithFormat:@"Đã tạo Mail.tm mới & copy!\n%@", email]];
+        } else {
+            [self showErrorPopup:@"Tạo Mail.tm thất bại" message:errorMsg ?: @"Không tạo được mail.tm"];
+        }
+    }];
+}
+
 - (void)clearAllChannels {
     if (self.channels.count == 0) return;
     [self.channels removeAllObjects];
@@ -1342,14 +1374,60 @@ extern char **environ;
                 [self showToast:[NSString stringWithFormat:@"Đã lấy & copy mã: %@", code]];
             } else {
                 self.channelCodeHintLabel.text = errorMsg ?: @"Lỗi lấy mã";
-                [self showErrorPopup:@"Lấy mã mail.tm thất bại" message:errorMsg ?: @"Không tìm thấy mã"];
+                UIViewController *vc = self.overlayWindow.rootViewController;
+                if (vc) {
+                    UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Lấy mã mail.tm thất bại"
+                                                                               message:errorMsg ?: @"Không tìm thấy mã"
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                    [ac addAction:[UIAlertAction actionWithTitle:@"Mở mail.tm Web" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                        [self closeMenu];
+                        [[UIApplication sharedApplication] openURL:[NSURL URLWithString:@"https://mail.tm/en/"] options:@{} completionHandler:nil];
+                    }]];
+                    [ac addAction:[UIAlertAction actionWithTitle:@"Đóng" style:UIAlertActionStyleCancel handler:nil]];
+                    [vc presentViewController:ac animated:YES completion:nil];
+                } else {
+                    [self showToast:errorMsg ?: @"Không tìm thấy mã"];
+                }
             }
         }];
     } else if (act == 4) {
         [self.channels removeObjectAtIndex:row];
         [self saveChannelsToDisk];
         [self.channelsTableView reloadData];
+    } else if (act == 5) {
+        [self editNoteForChannelAtIndex:row];
     }
+}
+
+- (void)editNoteForChannelAtIndex:(NSInteger)row {
+    if (row < 0 || row >= (NSInteger)self.channels.count) return;
+    TVChannelModel *ch = self.channels[row];
+    UIViewController *vc = self.overlayWindow.rootViewController;
+    if (!vc) return;
+
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Ghi chú: %@", ch.tiktokID.length ? ch.tiktokID : ch.mail]
+                                                                message:@"Nhập ghi chú cho tài khoản này"
+                                                         preferredStyle:UIAlertControllerStyleAlert];
+    [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
+        tf.text = ch.note ?: @"";
+        tf.placeholder = @"Ví dụ: Đã reg, 1k follow, lỗi 2fa...";
+        tf.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Lưu" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        NSString *txt = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        ch.note = txt.length > 0 ? txt : nil;
+        [self saveChannelsToDisk];
+        [self.channelsTableView reloadData];
+        [self showToast:txt.length > 0 ? @"Đã lưu ghi chú!" : @"Đã xóa ghi chú"];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Xóa ghi chú" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+        ch.note = nil;
+        [self saveChannelsToDisk];
+        [self.channelsTableView reloadData];
+        [self showToast:@"Đã xóa ghi chú"];
+    }]];
+    [ac addAction:[UIAlertAction actionWithTitle:@"Hủy" style:UIAlertActionStyleCancel handler:nil]];
+    [vc presentViewController:ac animated:YES completion:nil];
 }
 
 #pragma mark - Tables (Restore & Channels)
@@ -1363,7 +1441,7 @@ extern char **environ;
 
 - (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
     if (tableView == self.channelsTableView) {
-        return self.channels.count == 0 ? 64.0 : 88.0;
+        return self.channels.count == 0 ? 64.0 : 104.0;
     }
     return self.backups.count == 0 ? 60.0 : 68.0;
 }
@@ -1395,13 +1473,24 @@ extern char **environ;
         TVChannelModel *ch = self.channels[indexPath.row];
         CGFloat w = tableView.bounds.size.width;
 
-        UILabel *idLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, w - 50, 18)];
+        UILabel *idLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 6, w - 118, 18)];
         idLbl.text = [NSString stringWithFormat:@"ID: %@%@",
                       ch.tiktokID.length ? ch.tiktokID : @"-",
                       ch.lastOTP.length ? [NSString stringWithFormat:@"  [Mã: %@]", ch.lastOTP] : @""];
         idLbl.textColor = [UIColor whiteColor];
         idLbl.font = [UIFont systemFontOfSize:13 weight:UIFontWeightBold];
         [cell.contentView addSubview:idLbl];
+
+        UIButton *noteBtn = [UIButton buttonWithType:UIButtonTypeSystem];
+        noteBtn.frame = CGRectMake(w - 102, 4, 62, 22);
+        noteBtn.tag = indexPath.row * 10 + 5;
+        noteBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.10];
+        noteBtn.layer.cornerRadius = 6;
+        [noteBtn setTitle:@"📝 Note" forState:UIControlStateNormal];
+        [noteBtn setTitleColor:[UIColor colorWithRed:1.0 green:0.84 blue:0.35 alpha:1.0] forState:UIControlStateNormal];
+        noteBtn.titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightSemibold];
+        [noteBtn addTarget:self action:@selector(channelCellActionTapped:) forControlEvents:UIControlEventTouchUpInside];
+        [cell.contentView addSubview:noteBtn];
 
         UIButton *delBtn = [UIButton buttonWithType:UIButtonTypeSystem];
         delBtn.frame = CGRectMake(w - 36, 4, 24, 24);
@@ -1418,11 +1507,21 @@ extern char **environ;
         mailLbl.font = [UIFont systemFontOfSize:11];
         [cell.contentView addSubview:mailLbl];
 
+        UILabel *noteLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 43, w - 28, 15)];
+        noteLbl.text = ch.note.length > 0
+            ? [NSString stringWithFormat:@"📝 %@", ch.note]
+            : @"📝 Chưa có ghi chú (bấm 📝 Note để thêm)";
+        noteLbl.textColor = ch.note.length > 0
+            ? [UIColor colorWithRed:1.0 green:0.86 blue:0.42 alpha:0.95]
+            : [UIColor colorWithWhite:0.45 alpha:1.0];
+        noteLbl.font = [UIFont systemFontOfSize:11];
+        [cell.contentView addSubview:noteLbl];
+
         CGFloat btnW = floor((w - 28 - 18) / 4.0);
         NSArray *titles = @[@"Copy ID", @"Copy Pass", @"Copy Mail", @"Lấy mã"];
         for (NSInteger i = 0; i < 4; i++) {
             UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
-            b.frame = CGRectMake(14 + i * (btnW + 6), 47, btnW, 30);
+            b.frame = CGRectMake(14 + i * (btnW + 6), 64, btnW, 30);
             b.layer.cornerRadius = 7;
             b.tag = indexPath.row * 10 + i;
             [b setTitle:titles[i] forState:UIControlStateNormal];
@@ -1483,7 +1582,13 @@ extern char **environ;
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (tableView == self.channelsTableView || self.backups.count == 0) return;
+    if (tableView == self.channelsTableView) {
+        if (self.channels.count > 0 && indexPath.row < (NSInteger)self.channels.count) {
+            [self editNoteForChannelAtIndex:indexPath.row];
+        }
+        return;
+    }
+    if (self.backups.count == 0) return;
 
     TVBackupModel *b = self.backups[indexPath.row];
     NSString *targetBundle = self.selectedApp ? self.selectedApp.bundleIdentifier : b.bundleIdentifier;

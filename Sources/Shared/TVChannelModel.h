@@ -11,6 +11,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy) NSString *mailPass;
 @property (nonatomic, copy, nullable) NSString *lastOTP;
 @property (nonatomic, copy, nullable) NSString *lastMailSubject;
+@property (nonatomic, copy, nullable) NSString *note;
 
 - (NSDictionary *)toDictionary;
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict;

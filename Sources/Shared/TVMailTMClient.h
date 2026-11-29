@@ -11,6 +11,10 @@ NS_ASSUME_NONNULL_BEGIN
                                           NSString * _Nullable preview,
                                           NSString * _Nullable errorMsg))completion;
 
++ (void)createFreshAccountWithCompletion:(void (^)(NSString * _Nullable email,
+                                                   NSString * _Nullable password,
+                                                   NSString * _Nullable errorMsg))completion;
+
 @end
 
 NS_ASSUME_NONNULL_END

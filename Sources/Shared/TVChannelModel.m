@@ -24,6 +24,7 @@
     } mutableCopy];
     if (self.lastOTP.length > 0) d[@"lastOTP"] = self.lastOTP;
     if (self.lastMailSubject.length > 0) d[@"lastMailSubject"] = self.lastMailSubject;
+    if (self.note.length > 0) d[@"note"] = self.note;
     return d;
 }
 
@@ -43,6 +44,7 @@
     m.mailPass = [dict[@"mailPass"] isKindOfClass:[NSString class]] ? dict[@"mailPass"] : @"";
     m.lastOTP = [dict[@"lastOTP"] isKindOfClass:[NSString class]] ? dict[@"lastOTP"] : nil;
     m.lastMailSubject = [dict[@"lastMailSubject"] isKindOfClass:[NSString class]] ? dict[@"lastMailSubject"] : nil;
+    m.note = [dict[@"note"] isKindOfClass:[NSString class]] ? dict[@"note"] : nil;
     return m;
 }
 
@@ -80,6 +82,10 @@
             m.tiktokPass = parts[1];
             m.mail = parts[2];
             m.mailPass = parts[3];
+            if (parts.count >= 5) {
+                NSArray *tail = [parts subarrayWithRange:NSMakeRange(4, parts.count - 4)];
+                m.note = [tail componentsJoinedByString:@" "];
+            }
             [results addObject:m];
         } else if (parts.count == 3) {
             TVChannelModel *m = [[TVChannelModel alloc] init];
