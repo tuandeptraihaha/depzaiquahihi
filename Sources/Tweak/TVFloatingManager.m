@@ -56,9 +56,10 @@ extern char **environ;
 @property (nonatomic, strong) UITextField *deviceNameField;
 @property (nonatomic, strong) UISwitch *globalSpoofSwitch;
 // Tab 2: Backup
-@property (nonatomic, strong) UIView *backupPaneView;
+@property (nonatomic, strong) UIScrollView *backupPaneView;
 @property (nonatomic, strong) UITextField *backupNameField;
 @property (nonatomic, strong) UISwitch *skipCacheSwitch;
+@property (nonatomic, strong) UISwitch *autoChangeAfterBackupSwitch;
 @property (nonatomic, strong) UILabel *backupDeviceNoteLabel;
 // Tab 3: Kênh TikTok
 @property (nonatomic, strong) UIView *channelsPaneView;
@@ -597,7 +598,8 @@ extern char **environ;
 }
 
 - (void)buildBackupTabInFrame:(CGRect)frame {
-    UIView *v = [[UIView alloc] initWithFrame:frame];
+    UIScrollView *v = [[UIScrollView alloc] initWithFrame:frame];
+    v.alwaysBounceVertical = YES;
     CGFloat w = frame.size.width;
 
     UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 28, 20)];
@@ -619,14 +621,28 @@ extern char **environ;
     self.skipCacheSwitch.on = YES;
     [v addSubview:self.skipCacheSwitch];
 
-    self.backupDeviceNoteLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, 126, w - 28, 44)];
+    UILabel *autoChgLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, 126, w - 85, 24)];
+    autoChgLbl.text = @"Tự động Change máy mới sau Backup";
+    autoChgLbl.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    autoChgLbl.textColor = [UIColor colorWithRed:0.30 green:0.95 blue:0.65 alpha:1.0];
+    autoChgLbl.adjustsFontSizeToFitWidth = YES;
+    autoChgLbl.minimumScaleFactor = 0.8;
+    [v addSubview:autoChgLbl];
+
+    self.autoChangeAfterBackupSwitch = [[UISwitch alloc] initWithFrame:CGRectMake(w - 65, 122, 51, 31)];
+    self.autoChangeAfterBackupSwitch.onTintColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:1.0];
+    self.autoChangeAfterBackupSwitch.on = [TVDeviceProfile autoChangeAfterBackupEnabled];
+    [self.autoChangeAfterBackupSwitch addTarget:self action:@selector(autoChangeSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+    [v addSubview:self.autoChangeAfterBackupSwitch];
+
+    self.backupDeviceNoteLabel = [[UILabel alloc] initWithFrame:CGRectMake(14, 160, w - 28, 42)];
     self.backupDeviceNoteLabel.font = [UIFont systemFontOfSize:12];
     self.backupDeviceNoteLabel.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.9];
     self.backupDeviceNoteLabel.numberOfLines = 2;
     [v addSubview:self.backupDeviceNoteLabel];
 
     UIButton *backupBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    backupBtn.frame = CGRectMake(14, 182, w - 28, 44);
+    backupBtn.frame = CGRectMake(14, 210, w - 28, 44);
     backupBtn.backgroundColor = [UIColor colorWithRed:0.99 green:0.17 blue:0.33 alpha:1.0];
     backupBtn.layer.cornerRadius = 12;
     [backupBtn setTitle:@"💾 Backup Phone & Dữ Liệu Ngay" forState:UIControlStateNormal];
@@ -636,7 +652,7 @@ extern char **environ;
     [v addSubview:backupBtn];
 
     UIButton *wipeBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    wipeBtn.frame = CGRectMake(14, 238, w - 28, 36);
+    wipeBtn.frame = CGRectMake(14, 264, w - 28, 36);
     wipeBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     wipeBtn.layer.cornerRadius = 10;
     [wipeBtn setTitle:@"🗑 Xóa trắng TikTok (Wipe để login acc mới)" forState:UIControlStateNormal];
@@ -646,7 +662,7 @@ extern char **environ;
     [v addSubview:wipeBtn];
 
     UIButton *safariBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    safariBtn.frame = CGRectMake(14, 282, w - 28, 34);
+    safariBtn.frame = CGRectMake(14, 308, w - 28, 34);
     safariBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     safariBtn.layer.cornerRadius = 10;
     [safariBtn setTitle:@"🌐 Xóa Cookie & WebKit Safari" forState:UIControlStateNormal];
@@ -655,6 +671,7 @@ extern char **environ;
     [safariBtn addTarget:self action:@selector(performClearSafari) forControlEvents:UIControlEventTouchUpInside];
     [v addSubview:safariBtn];
 
+    v.contentSize = CGSizeMake(w, 354);
     [self.contentContainer addSubview:v];
     self.backupPaneView = v;
 }
@@ -1008,6 +1025,7 @@ extern char **environ;
         self.deviceSummaryLabel.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
     }
     self.backupDeviceNoteLabel.text = [NSString stringWithFormat:@"Device sẽ lưu kèm: %@", [self.editingProfile shortSummary]];
+    self.autoChangeAfterBackupSwitch.on = [TVDeviceProfile autoChangeAfterBackupEnabled];
     [self syncDeviceFieldsFromProfile];
 }
 
@@ -1041,14 +1059,44 @@ extern char **environ;
 }
 
 - (void)randomizeFullDevice {
-    NSArray<TVDevicePreset *> *devices = [TVDeviceProfile allDevicePresets];
-    NSArray<TVIOSVersionPreset *> *versions = [TVDeviceProfile allIOSVersionPresets];
-    self.selectedPresetIndex = arc4random_uniform((uint32_t)devices.count);
-    self.selectedIOSIndex = arc4random_uniform((uint32_t)versions.count);
-    self.editingProfile = [TVDeviceProfile randomProfileWithPreset:devices[self.selectedPresetIndex]
-                                                        iosVersion:versions[self.selectedIOSIndex]];
-    [self updateHeaderAndFields];
-    [self showToast:@"Đã random thông số mới! Bấm Áp dụng để lưu."];
+    NSString *prevMachine = self.editingProfile.hardwareMachine;
+    NSMutableArray<NSDictionary *> *fallbackRecords = [NSMutableArray array];
+    for (TVBackupModel *b in self.backups) {
+        if (b.deviceProfile) [fallbackRecords addObject:[b.deviceProfile toDictionary]];
+    }
+    if (self.editingProfile) [fallbackRecords addObject:[self.editingProfile toDictionary]];
+
+    [self setBusy:YES text:@"Đang tạo thông số mới không trùng..."];
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSArray<NSString *> *args = prevMachine.length > 0 ? @[@"unique-device", prevMachine] : @[@"unique-device"];
+        NSDictionary *res = [self runHelper:args];
+        TVDeviceProfile *nextProf = ([res[@"ok"] boolValue] && [res[@"profile"] isKindOfClass:[NSDictionary class]])
+            ? [TVDeviceProfile fromDictionary:res[@"profile"]]
+            : nil;
+        if (!nextProf) {
+            nextProf = [TVDeviceProfile uniqueRandomProfileAvoidingRecords:fallbackRecords previousMachine:prevMachine];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self setBusy:NO text:nil];
+            self.editingProfile = nextProf;
+            NSArray<TVDevicePreset *> *devices = [TVDeviceProfile allDevicePresets];
+            NSArray<TVIOSVersionPreset *> *versions = [TVDeviceProfile allIOSVersionPresets];
+            for (NSUInteger i = 0; i < devices.count; i++) {
+                if ([devices[i].hardwareMachine isEqualToString:nextProf.hardwareMachine]) {
+                    self.selectedPresetIndex = (NSInteger)i;
+                    break;
+                }
+            }
+            for (NSUInteger i = 0; i < versions.count; i++) {
+                if ([versions[i].systemVersion isEqualToString:nextProf.systemVersion]) {
+                    self.selectedIOSIndex = (NSInteger)i;
+                    break;
+                }
+            }
+            [self updateHeaderAndFields];
+            [self showToast:@"Đã random thông số mới (không trùng)! Bấm Áp dụng để lưu."];
+        });
+    });
 }
 
 - (void)cycleDeviceModel {
@@ -1163,6 +1211,13 @@ extern char **environ;
 
 #pragma mark - Backup & Wipe Actions
 
+- (void)autoChangeSwitchChanged:(UISwitch *)sender {
+    [TVDeviceProfile setAutoChangeAfterBackupEnabled:sender.isOn];
+    [self showToast:sender.isOn
+        ? @"Đã BẬT tự động Change máy mới (không trùng) sau Backup!"
+        : @"Đã TẮT tự động Change sau Backup."];
+}
+
 - (void)performQuickBackup {
     if (!self.selectedApp) {
         [self showToast:@"Chưa có app TikTok"];
@@ -1172,6 +1227,12 @@ extern char **environ;
     NSString *name = self.backupNameField.text.length ? self.backupNameField.text : @"TikTok Profile";
     NSString *incCache = self.skipCacheSwitch.isOn ? @"0" : @"1";
     NSString *bundleID = self.selectedApp.bundleIdentifier;
+    BOOL autoChange = self.autoChangeAfterBackupSwitch
+        ? self.autoChangeAfterBackupSwitch.isOn
+        : [TVDeviceProfile autoChangeAfterBackupEnabled];
+    NSString *dataPath = self.selectedApp.dataContainerPath ?: @"";
+    NSString *bundlePath = self.selectedApp.bundlePath ?: @"";
+    NSString *fallbackMachine = self.editingProfile.hardwareMachine;
 
     NSString *optDevB64 = @"";
     if (self.editingProfile.spoofEnabled) {
@@ -1179,19 +1240,68 @@ extern char **environ;
         if (devJson) optDevB64 = [devJson base64EncodedStringWithOptions:0];
     }
 
-    [self setBusy:YES text:@"Đang backup Data + Keychain + Device..."];
+    NSString *busyMsg = autoChange
+        ? @"Đang backup & tự động Change máy mới..."
+        : @"Đang backup Data + Keychain + Device...";
+    [self setBusy:YES text:busyMsg];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSDictionary *res = [self runHelper:@[@"quick-backup", bundleID, name, incCache, optDevB64]];
         NSDictionary *kcRes = nil;
         if ([res[@"ok"] boolValue] && [res[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
             kcRes = [self runKeychainCommand:@"export" kcRequest:res[@"kcRequest"]];
         }
+
+        TVDeviceProfile *nextDev = nil;
+        NSDictionary *chgRes = nil;
+        NSDictionary *chgKcRes = nil;
+        NSDictionary *chgDbWipeRes = nil;
+        BOOL shouldAutoChange = ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue]) && autoChange && dataPath.length > 0);
+        if (shouldAutoChange) {
+            TVDeviceProfile *snapDev = [res[@"backup"][@"deviceProfile"] isKindOfClass:[NSDictionary class]]
+                ? [TVDeviceProfile fromDictionary:res[@"backup"][@"deviceProfile"]]
+                : nil;
+            NSString *prevMachine = snapDev.hardwareMachine.length > 0 ? snapDev.hardwareMachine : fallbackMachine;
+            NSArray<NSString *> *uArgs = prevMachine.length > 0 ? @[@"unique-device", prevMachine] : @[@"unique-device"];
+            NSDictionary *uRes = [self runHelper:uArgs];
+            if ([uRes[@"ok"] boolValue] && [uRes[@"profile"] isKindOfClass:[NSDictionary class]]) {
+                nextDev = [TVDeviceProfile fromDictionary:uRes[@"profile"]];
+            }
+            if (!nextDev) {
+                nextDev = [TVDeviceProfile uniqueRandomProfileAvoidingRecords:nil previousMachine:prevMachine];
+            }
+            NSData *nextJson = [NSJSONSerialization dataWithJSONObject:[nextDev toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+            NSString *nextB64 = nextJson ? [nextJson base64EncodedStringWithOptions:0] : @"";
+            if (nextB64.length > 0) {
+                chgRes = [self runHelper:@[@"set-device", dataPath, bundlePath, nextB64, @"1"]];
+                if ([chgRes[@"ok"] boolValue] && [chgRes[@"kcRequest"] isKindOfClass:[NSDictionary class]]) {
+                    chgKcRes = [self runKeychainCommand:@"wipe" kcRequest:chgRes[@"kcRequest"]];
+                    NSData *chgKcJson = [NSJSONSerialization dataWithJSONObject:chgRes[@"kcRequest"] options:0 error:nil];
+                    if (chgKcJson) {
+                        chgDbWipeRes = [self runHelper:@[@"wipe-kc-db", [chgKcJson base64EncodedStringWithOptions:0]]];
+                    }
+                }
+            }
+        }
+
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             if ([res[@"ok"] boolValue]) {
                 self.backupNameField.text = @"";
                 if (kcRes && ![kcRes[@"ok"] boolValue]) {
                     [self showErrorPopup:@"Backup xong nhưng Keychain lỗi" message:kcRes[@"error"] ?: @"Keychain export lỗi"];
+                } else if (shouldAutoChange) {
+                    BOOL dbOk = chgDbWipeRes && [chgDbWipeRes[@"ok"] boolValue];
+                    BOOL kcOk = !chgKcRes || [chgKcRes[@"ok"] boolValue] || dbOk;
+                    NSInteger kcCount = kcRes ? [kcRes[@"count"] integerValue] : 0;
+                    if ([chgRes[@"ok"] boolValue] && kcOk && nextDev) {
+                        [UIPasteboard generalPasteboard].items = @[];
+                        self.editingProfile = nextDev;
+                        self.tweakActiveInfo = nil;
+                        [self showToast:[NSString stringWithFormat:@"Backup (%ld KC) & Tự động Change!\nMáy mới: %@", (long)kcCount, [nextDev shortSummary]]];
+                    } else {
+                        [self showErrorPopup:@"Backup xong nhưng Auto-Change lỗi"
+                                     message:chgRes[@"error"] ?: (chgKcRes[@"error"] ?: @"Không thể Change thiết bị mới")];
+                    }
                 } else {
                     NSInteger kcCount = kcRes ? [kcRes[@"count"] integerValue] : 0;
                     TVDeviceProfile *snapDev = [res[@"backup"][@"deviceProfile"] isKindOfClass:[NSDictionary class]]
@@ -1443,7 +1553,7 @@ extern char **environ;
     if (tableView == self.channelsTableView) {
         return self.channels.count == 0 ? 64.0 : 104.0;
     }
-    return self.backups.count == 0 ? 60.0 : 68.0;
+    return self.backups.count == 0 ? 60.0 : 80.0;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -1563,8 +1673,12 @@ extern char **environ;
     cell.textLabel.font = [UIFont systemFontOfSize:14 weight:UIFontWeightSemibold];
 
     NSString *devLine = b.deviceProfile ? [b.deviceProfile shortSummary] : @"Máy gốc";
-    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\n%@ • %ld Keychain", devLine, [b formattedDate], (long)b.keychainItemCount];
-    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.text = [NSString stringWithFormat:@"%@\nLưu: %@ • %ld Keychain\n%@",
+                                 devLine,
+                                 [b formattedDate],
+                                 (long)b.keychainItemCount,
+                                 [b formattedRestoreSummary]];
+    cell.detailTextLabel.numberOfLines = 3;
     cell.detailTextLabel.textColor = [UIColor colorWithRed:0.15 green:0.96 blue:0.93 alpha:0.85];
     cell.detailTextLabel.font = [UIFont systemFontOfSize:11];
 
@@ -1603,6 +1717,21 @@ extern char **environ;
         dispatch_async(dispatch_get_main_queue(), ^{
             [self setBusy:NO text:nil];
             if ([res[@"ok"] boolValue] && (!kcRes || [kcRes[@"ok"] boolValue])) {
+                if ([res[@"restoreCount"] respondsToSelector:@selector(integerValue)]) {
+                    b.restoreCount = [res[@"restoreCount"] integerValue];
+                } else {
+                    b.restoreCount += 1;
+                }
+                if ([res[@"lastRestoredTimestamp"] respondsToSelector:@selector(doubleValue)]) {
+                    b.lastRestoredTimestamp = [res[@"lastRestoredTimestamp"] doubleValue];
+                } else {
+                    b.lastRestoredTimestamp = [[NSDate date] timeIntervalSince1970];
+                }
+                if ([res[@"lastRestoredAtISO"] isKindOfClass:[NSString class]]) {
+                    b.lastRestoredAtISO = res[@"lastRestoredAtISO"];
+                }
+                [self.restoreTableView reloadData];
+
                 TVDeviceProfile *restoredProf = [res[@"restoredProfile"] isKindOfClass:[NSDictionary class]]
                     ? [TVDeviceProfile fromDictionary:res[@"restoredProfile"]]
                     : nil;
@@ -1613,7 +1742,7 @@ extern char **environ;
                 }
                 self.tweakActiveInfo = nil;
                 [self updateHeaderAndFields];
-                [self showToast:[NSString stringWithFormat:@"Restore thành công!\nDevice: %@", [self.editingProfile shortSummary]]];
+                [self showToast:[NSString stringWithFormat:@"Restore thành công! (Lần %ld)\nDevice: %@", (long)b.restoreCount, [self.editingProfile shortSummary]]];
                 [self closeMenu];
                 [self launchBundleID:targetBundle];
             } else if ([res[@"ok"] boolValue] && kcRes && ![kcRes[@"ok"] boolValue]) {

@@ -36,6 +36,11 @@ NS_ASSUME_NONNULL_BEGIN
 
 + (instancetype)randomProfileWithPreset:(nullable TVDevicePreset *)preset
                              iosVersion:(nullable TVIOSVersionPreset *)iosPreset;
++ (instancetype)uniqueRandomProfileAvoidingRecords:(nullable NSArray<NSDictionary *> *)records
+                                   previousMachine:(nullable NSString *)prevMachine;
+
++ (BOOL)autoChangeAfterBackupEnabled;
++ (void)setAutoChangeAfterBackupEnabled:(BOOL)enabled;
 
 + (NSString *)generateRandomSerialNumber;
 + (NSString *)generateRandomModelNumberWithPrefix:(nullable NSString *)prefix;

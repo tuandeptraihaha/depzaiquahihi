@@ -16,6 +16,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, assign) BOOL includeCaches;
 @property (nonatomic, assign) NSInteger appGroupCount;
 @property (nonatomic, assign) NSInteger keychainItemCount;
+@property (nonatomic, assign) NSInteger restoreCount;
+@property (nonatomic, assign) NSTimeInterval lastRestoredTimestamp;
+@property (nonatomic, copy, nullable) NSString *lastRestoredAtISO;
 @property (nonatomic, copy) NSArray<NSString *> *appGroupIdentifiers;
 @property (nonatomic, copy) NSString *directoryPath;
 @property (nonatomic, strong, nullable) TVDeviceProfile *deviceProfile;
@@ -24,6 +27,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable instancetype)fromDictionary:(NSDictionary *)dict directoryPath:(NSString *)dirPath;
 - (NSString *)formattedSize;
 - (NSString *)formattedDate;
+- (NSString *)formattedLastRestoredDate;
+- (NSString *)formattedRestoreSummary;
 
 @end
 

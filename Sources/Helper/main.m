@@ -1503,6 +1503,110 @@ static int cmdClearSafari(void) {
     return 0;
 }
 
+static NSArray<NSDictionary *> *loadAllUsedDeviceRecords(void) {
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    NSData *histData = [NSData dataWithContentsOfFile:kTVUsedDevicesHistoryFile];
+    id histParsed = histData ? [NSJSONSerialization JSONObjectWithData:histData options:0 error:nil] : nil;
+    if ([histParsed isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)histParsed) {
+            if ([item isKindOfClass:[NSDictionary class]]) {
+                [records addObject:item];
+            }
+        }
+    }
+
+    NSData *globalData = [NSData dataWithContentsOfFile:kTVGlobalDeviceProfileFile];
+    id globalParsed = globalData ? [NSJSONSerialization JSONObjectWithData:globalData options:0 error:nil] : nil;
+    if ([globalParsed isKindOfClass:[NSDictionary class]]) {
+        [records addObject:globalParsed];
+    }
+
+    NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:kTVBackupsRootDir error:nil];
+    for (NSString *entry in entries) {
+        if ([entry hasPrefix:@"."]) continue;
+        NSString *dir = [kTVBackupsRootDir stringByAppendingPathComponent:entry];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
+
+        NSData *dpData = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:kTVBackupDeviceProfileFile]];
+        id dpParsed = dpData ? [NSJSONSerialization JSONObjectWithData:dpData options:0 error:nil] : nil;
+        if ([dpParsed isKindOfClass:[NSDictionary class]]) {
+            [records addObject:dpParsed];
+        }
+
+        NSData *mData = [NSData dataWithContentsOfFile:[dir stringByAppendingPathComponent:kTVBackupManifestFile]];
+        id mParsed = mData ? [NSJSONSerialization JSONObjectWithData:mData options:0 error:nil] : nil;
+        if ([mParsed isKindOfClass:[NSDictionary class]] && [mParsed[@"deviceProfile"] isKindOfClass:[NSDictionary class]]) {
+            [records addObject:mParsed[@"deviceProfile"]];
+        }
+    }
+    return records;
+}
+
+static void recordUsedDeviceProfile(TVDeviceProfile *profile) {
+    if (!profile) return;
+    if (profile.serialNumber.length == 0 && profile.imei.length == 0) return;
+
+    ensureDirRecursive(kTVBackupsRootDir, nil);
+    lchown(kTVBackupsRootDir.fileSystemRepresentation, 501, 501);
+
+    NSMutableArray<NSDictionary *> *history = [NSMutableArray array];
+    NSData *histData = [NSData dataWithContentsOfFile:kTVUsedDevicesHistoryFile];
+    id parsed = histData ? [NSJSONSerialization JSONObjectWithData:histData options:0 error:nil] : nil;
+    if ([parsed isKindOfClass:[NSArray class]]) {
+        for (id item in (NSArray *)parsed) {
+            if ([item isKindOfClass:[NSDictionary class]]) {
+                [history addObject:item];
+            }
+        }
+    }
+
+    NSDictionary *entry = [profile toDictionary];
+    NSDictionary *last = history.lastObject;
+    if (last &&
+        [last[@"serialNumber"] isEqual:entry[@"serialNumber"]] &&
+        [last[@"imei"] isEqual:entry[@"imei"]] &&
+        [last[@"idfv"] isEqual:entry[@"idfv"]]) {
+        return;
+    }
+
+    [history addObject:entry];
+    if (history.count > 500) {
+        [history removeObjectsInRange:NSMakeRange(0, history.count - 500)];
+    }
+
+    NSData *outData = [NSJSONSerialization dataWithJSONObject:history options:0 error:nil];
+    if (outData && [outData writeToFile:kTVUsedDevicesHistoryFile atomically:YES]) {
+        lchown(kTVUsedDevicesHistoryFile.fileSystemRepresentation, 501, 501);
+        chmod(kTVUsedDevicesHistoryFile.fileSystemRepresentation, 0644);
+    }
+}
+
+static int cmdUniqueDevice(int argc, const char *argv[]) {
+    NSString *prevMachine = (argc >= 3 && strlen(argv[2]) > 0)
+        ? [NSString stringWithUTF8String:argv[2]]
+        : nil;
+    NSArray<NSDictionary *> *records = loadAllUsedDeviceRecords();
+    if (prevMachine.length == 0) {
+        NSData *globalData = [NSData dataWithContentsOfFile:kTVGlobalDeviceProfileFile];
+        id gParsed = globalData ? [NSJSONSerialization JSONObjectWithData:globalData options:0 error:nil] : nil;
+        if ([gParsed isKindOfClass:[NSDictionary class]] && [gParsed[@"hardwareMachine"] isKindOfClass:[NSString class]]) {
+            prevMachine = gParsed[@"hardwareMachine"];
+        } else if (records.lastObject && [records.lastObject[@"hardwareMachine"] isKindOfClass:[NSString class]]) {
+            prevMachine = records.lastObject[@"hardwareMachine"];
+        }
+    }
+    TVDeviceProfile *nextProfile = [TVDeviceProfile uniqueRandomProfileAvoidingRecords:records
+                                                                       previousMachine:prevMachine];
+    printJSON(@{
+        @"ok": @YES,
+        @"profile": [nextProfile toDictionary]
+    });
+    return 0;
+}
+
 static int cmdGetDevice(int argc, const char *argv[]) {
     if (argc < 3) {
         printJSON(@{@"ok": @NO, @"error": @"Missing dataPath"});
@@ -1627,6 +1731,9 @@ static int cmdSetDevice(int argc, const char *argv[]) {
     NSDictionary *parsed = [NSJSONSerialization JSONObjectWithData:rawJson options:0 error:nil];
     TVDeviceProfile *profile = [TVDeviceProfile fromDictionary:parsed];
     syncGlobalAndSafariProfile(rawJson, profile ? profile.applyToGlobalSystem : YES);
+    if (profile && profile.spoofEnabled) {
+        recordUsedDeviceProfile(profile);
+    }
 
     NSMutableDictionary *outDict = [NSMutableDictionary dictionaryWithDictionary:@{
         @"ok": @YES,
@@ -1860,6 +1967,7 @@ static int cmdQuickBackup(int argc, const char *argv[]) {
     NSString *manifestPath = [outDir stringByAppendingPathComponent:kTVBackupManifestFile];
     NSData *mData = [NSJSONSerialization dataWithJSONObject:[model toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
     [mData writeToFile:manifestPath atomically:YES];
+    recordUsedDeviceProfile(devProfile);
 
     lchown(kTVBackupsRootDir.fileSystemRepresentation, 501, 501);
     chownRecursive(outDir, 501, 501);
@@ -1994,12 +2102,29 @@ static int cmdQuickRestore(int argc, const char *argv[]) {
 
     refreshPreferencesDaemon();
 
+    gHelperStage = "quick-restore:update-manifest";
+    NSDate *now = [NSDate date];
+    NSISO8601DateFormatter *iso = [[NSISO8601DateFormatter alloc] init];
+    backup.restoreCount += 1;
+    backup.lastRestoredTimestamp = [now timeIntervalSince1970];
+    backup.lastRestoredAtISO = [iso stringFromDate:now];
+    NSString *manifestPath = [backupDir stringByAppendingPathComponent:kTVBackupManifestFile];
+    NSData *updatedManifest = [NSJSONSerialization dataWithJSONObject:[backup toDictionary] options:NSJSONWritingPrettyPrinted error:nil];
+    if (updatedManifest.length > 0) {
+        [updatedManifest writeToFile:manifestPath atomically:YES];
+        lchown(manifestPath.fileSystemRepresentation, 501, 501);
+        chmod(manifestPath.fileSystemRepresentation, 0644);
+    }
+
     gHelperStage = "quick-restore:done";
     printJSON(@{
         @"ok": @YES,
         @"bundleIdentifier": app.bundleIdentifier,
         @"restoredDevice": @(restoredProfile != nil && restoredProfile.spoofEnabled),
         @"restoredProfile": restoredProfile ? [restoredProfile toDictionary] : [NSNull null],
+        @"restoreCount": @(backup.restoreCount),
+        @"lastRestoredTimestamp": @(backup.lastRestoredTimestamp),
+        @"lastRestoredAtISO": backup.lastRestoredAtISO ?: @"",
         @"kcRequest": @{
             @"app": [app toDictionary],
             @"discoveredGroups": discoveredGroups,
@@ -2166,6 +2291,8 @@ int main(int argc, const char *argv[]) {
                 return cmdGetChannels();
             } else if ([cmd isEqualToString:@"save-channels"]) {
                 return cmdSaveChannels(argc, argv);
+            } else if ([cmd isEqualToString:@"unique-device"]) {
+                return cmdUniqueDevice(argc, argv);
             } else {
                 printJSON(@{@"ok": @NO, @"error": [NSString stringWithFormat:@"Unknown command: %@", cmd]});
                 return 1;

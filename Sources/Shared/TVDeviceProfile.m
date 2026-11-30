@@ -1,4 +1,5 @@
 #import "TVDeviceProfile.h"
+#import "TVConstants.h"
 #include <stdlib.h>
 
 @implementation TVDevicePreset
@@ -160,6 +161,121 @@
     profile.idfv = [[NSUUID UUID] UUIDString];
     profile.idfa = [[NSUUID UUID] UUIDString];
     return profile;
+}
+
++ (instancetype)uniqueRandomProfileAvoidingRecords:(nullable NSArray<NSDictionary *> *)records
+                                   previousMachine:(nullable NSString *)prevMachine {
+    NSMutableSet<NSString *> *usedSerials = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedIMEIs = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedMEIDs = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedModelNums = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedIDFVs = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedIDFAs = [NSMutableSet set];
+    NSMutableSet<NSString *> *usedNames = [NSMutableSet set];
+    NSMutableArray<NSString *> *recentMachines = [NSMutableArray array];
+
+    for (NSDictionary *rec in records) {
+        if (![rec isKindOfClass:[NSDictionary class]]) continue;
+        NSString *sn = [rec[@"serialNumber"] isKindOfClass:[NSString class]] ? rec[@"serialNumber"] : nil;
+        NSString *im = [rec[@"imei"] isKindOfClass:[NSString class]] ? rec[@"imei"] : nil;
+        NSString *me = [rec[@"meid"] isKindOfClass:[NSString class]] ? rec[@"meid"] : nil;
+        NSString *mn = [rec[@"modelNumber"] isKindOfClass:[NSString class]] ? rec[@"modelNumber"] : nil;
+        NSString *fv = [rec[@"idfv"] isKindOfClass:[NSString class]] ? [rec[@"idfv"] uppercaseString] : nil;
+        NSString *fa = [rec[@"idfa"] isKindOfClass:[NSString class]] ? [rec[@"idfa"] uppercaseString] : nil;
+        NSString *dn = [rec[@"deviceName"] isKindOfClass:[NSString class]] ? rec[@"deviceName"] : nil;
+        NSString *hm = [rec[@"hardwareMachine"] isKindOfClass:[NSString class]] ? rec[@"hardwareMachine"] : nil;
+
+        if (sn.length > 0) [usedSerials addObject:sn];
+        if (im.length > 0) [usedIMEIs addObject:im];
+        if (me.length > 0) [usedMEIDs addObject:me];
+        if (mn.length > 0) [usedModelNums addObject:mn];
+        if (fv.length > 0) [usedIDFVs addObject:fv];
+        if (fa.length > 0) [usedIDFAs addObject:fa];
+        if (dn.length > 0) [usedNames addObject:dn];
+        if (hm.length > 0) [recentMachines addObject:hm];
+    }
+
+    NSArray<TVDevicePreset *> *devices = [self allDevicePresets];
+    NSArray<TVIOSVersionPreset *> *versions = [self allIOSVersionPresets];
+
+    NSMutableArray<TVDevicePreset *> *candidateDevices = [NSMutableArray array];
+    for (TVDevicePreset *p in devices) {
+        if (prevMachine.length > 0 && [p.hardwareMachine isEqualToString:prevMachine]) continue;
+        [candidateDevices addObject:p];
+    }
+    if (candidateDevices.count == 0) {
+        [candidateDevices addObjectsFromArray:devices];
+    }
+
+    NSSet<NSString *> *recentWindow = [NSSet setWithArray:
+        (recentMachines.count > 4 ? [recentMachines subarrayWithRange:NSMakeRange(recentMachines.count - 4, 4)] : recentMachines)];
+    NSMutableArray<TVDevicePreset *> *freshDevices = [NSMutableArray array];
+    for (TVDevicePreset *p in candidateDevices) {
+        if (![recentWindow containsObject:p.hardwareMachine]) {
+            [freshDevices addObject:p];
+        }
+    }
+    NSArray<TVDevicePreset *> *devicePool = freshDevices.count > 0 ? freshDevices : candidateDevices;
+    TVDevicePreset *chosenDevice = devicePool[arc4random_uniform((uint32_t)devicePool.count)];
+    TVIOSVersionPreset *chosenIOS = versions[arc4random_uniform((uint32_t)versions.count)];
+
+    TVDeviceProfile *profile = [self randomProfileWithPreset:chosenDevice iosVersion:chosenIOS];
+
+    for (int i = 0; i < 64; i++) {
+        NSString *candidate = [NSString stringWithFormat:@"iPhone (%u)", 1000 + arc4random_uniform(9000)];
+        if (![usedNames containsObject:candidate]) {
+            profile.deviceName = candidate;
+            break;
+        }
+    }
+    for (int i = 0; i < 64 && [usedModelNums containsObject:profile.modelNumber]; i++) {
+        profile.modelNumber = [self generateRandomModelNumberWithPrefix:chosenDevice.modelPrefix];
+    }
+    for (int i = 0; i < 64 && [usedSerials containsObject:profile.serialNumber]; i++) {
+        profile.serialNumber = [self generateRandomSerialNumber];
+    }
+    for (int i = 0; i < 64; i++) {
+        NSString *im = profile.imei;
+        NSString *me = im.length >= 14 ? [im substringToIndex:14] : im;
+        if (![usedIMEIs containsObject:im] && ![usedMEIDs containsObject:me]) {
+            profile.meid = me;
+            break;
+        }
+        profile.imei = [self generateRandomIMEI];
+        profile.meid = profile.imei.length >= 14 ? [profile.imei substringToIndex:14] : profile.imei;
+    }
+    for (int i = 0; i < 64 && [usedIDFVs containsObject:[profile.idfv uppercaseString]]; i++) {
+        profile.idfv = [[NSUUID UUID] UUIDString];
+    }
+    for (int i = 0; i < 64 && ([usedIDFAs containsObject:[profile.idfa uppercaseString]] ||
+                              [[profile.idfa uppercaseString] isEqualToString:[profile.idfv uppercaseString]]); i++) {
+        profile.idfa = [[NSUUID UUID] UUIDString];
+    }
+
+    return profile;
+}
+
++ (BOOL)autoChangeAfterBackupEnabled {
+    NSData *data = [NSData dataWithContentsOfFile:kTVAutoChangePrefFile];
+    if (data) {
+        id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([parsed isKindOfClass:[NSDictionary class]] && parsed[@"enabled"] != nil) {
+            return [parsed[@"enabled"] boolValue];
+        }
+    }
+    id val = [[NSUserDefaults standardUserDefaults] objectForKey:@"TVAutoChangeAfterBackup"];
+    return val ? [val boolValue] : YES;
+}
+
++ (void)setAutoChangeAfterBackupEnabled:(BOOL)enabled {
+    NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+    [ud setBool:enabled forKey:@"TVAutoChangeAfterBackup"];
+    [ud synchronize];
+    [[NSFileManager defaultManager] createDirectoryAtPath:kTVBackupsRootDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:@{@"enabled": @(enabled)} options:0 error:nil];
+    if (data) {
+        [data writeToFile:kTVAutoChangePrefFile atomically:YES];
+    }
 }
 
 - (NSDictionary *)toDictionary {

@@ -306,6 +306,23 @@ extern char **environ;
     return nil;
 }
 
++ (TVDeviceProfile *)generateUniqueDeviceAvoidingMachine:(nullable NSString *)prevMachine {
+    NSArray<NSString *> *args = prevMachine.length > 0 ? @[@"unique-device", prevMachine] : @[@"unique-device"];
+    NSDictionary *res = [self runHelperWithArguments:args error:nil];
+    if ([res[@"ok"] boolValue] && [res[@"profile"] isKindOfClass:[NSDictionary class]]) {
+        TVDeviceProfile *prof = [TVDeviceProfile fromDictionary:res[@"profile"]];
+        if (prof) return prof;
+    }
+    NSArray<TVBackupModel *> *backups = [self listBackupsForBundleID:nil];
+    NSMutableArray<NSDictionary *> *records = [NSMutableArray array];
+    for (TVBackupModel *b in backups) {
+        if (b.deviceProfile) {
+            [records addObject:[b.deviceProfile toDictionary]];
+        }
+    }
+    return [TVDeviceProfile uniqueRandomProfileAvoidingRecords:records previousMachine:prevMachine];
+}
+
 + (BOOL)applyDeviceProfile:(TVDeviceProfile *)profile toApp:(TVAppModel *)app error:(NSError **)error {
     if (app.dataContainerPath.length == 0) {
         if (error) {

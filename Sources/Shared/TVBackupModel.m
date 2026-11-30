@@ -24,8 +24,13 @@
         @"includeCaches": @(self.includeCaches),
         @"appGroupCount": @(self.appGroupCount),
         @"keychainItemCount": @(self.keychainItemCount),
+        @"restoreCount": @(self.restoreCount),
+        @"lastRestoredTimestamp": @(self.lastRestoredTimestamp),
         @"appGroupIdentifiers": self.appGroupIdentifiers ?: @[]
     } mutableCopy];
+    if (self.lastRestoredAtISO.length > 0) {
+        dict[@"lastRestoredAtISO"] = self.lastRestoredAtISO;
+    }
     if (self.deviceProfile) {
         dict[@"deviceProfile"] = [self.deviceProfile toDictionary];
     }
@@ -51,6 +56,11 @@
     model.includeCaches = [dict[@"includeCaches"] boolValue];
     model.appGroupCount = [dict[@"appGroupCount"] integerValue];
     model.keychainItemCount = [dict[@"keychainItemCount"] integerValue];
+    model.restoreCount = [dict[@"restoreCount"] integerValue];
+    model.lastRestoredTimestamp = [dict[@"lastRestoredTimestamp"] doubleValue];
+    if ([dict[@"lastRestoredAtISO"] isKindOfClass:[NSString class]]) {
+        model.lastRestoredAtISO = dict[@"lastRestoredAtISO"];
+    }
     if ([dict[@"appGroupIdentifiers"] isKindOfClass:[NSArray class]]) {
         model.appGroupIdentifiers = dict[@"appGroupIdentifiers"];
     }
@@ -81,6 +91,29 @@
         formatter.dateFormat = @"dd/MM/yyyy HH:mm";
     });
     return [formatter stringFromDate:date];
+}
+
+- (NSString *)formattedLastRestoredDate {
+    if (self.lastRestoredTimestamp <= 0) {
+        return self.lastRestoredAtISO.length > 0 ? self.lastRestoredAtISO : @"Chưa restore";
+    }
+    NSDate *date = [NSDate dateWithTimeIntervalSince1970:self.lastRestoredTimestamp];
+    static NSDateFormatter *formatter = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        formatter = [[NSDateFormatter alloc] init];
+        formatter.dateFormat = @"dd/MM/yyyy HH:mm";
+    });
+    return [formatter stringFromDate:date];
+}
+
+- (NSString *)formattedRestoreSummary {
+    if (self.restoreCount <= 0) {
+        return @"Chưa restore lần nào";
+    }
+    return [NSString stringWithFormat:@"Đã restore: %ld lần • Ngày: %@",
+            (long)self.restoreCount,
+            [self formattedLastRestoredDate]];
 }
 
 @end

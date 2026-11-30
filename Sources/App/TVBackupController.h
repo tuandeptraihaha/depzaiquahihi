@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 + (nullable NSString *)loadSelectedBundleID;
 
 + (nullable TVDeviceProfile *)deviceProfileForApp:(TVAppModel *)app;
++ (TVDeviceProfile *)generateUniqueDeviceAvoidingMachine:(nullable NSString *)prevMachine;
 + (BOOL)applyDeviceProfile:(TVDeviceProfile *)profile toApp:(TVAppModel *)app error:(NSError **)error;
 + (BOOL)clearDeviceProfileForApp:(TVAppModel *)app error:(NSError **)error;
 

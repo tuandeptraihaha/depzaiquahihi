@@ -15,6 +15,7 @@
 
 @property (nonatomic, strong) UIView *loadingOverlay;
 @property (nonatomic, strong) UILabel *loadingLabel;
+@property (nonatomic, strong) UISwitch *autoChangeSwitch;
 
 @end
 
@@ -231,18 +232,41 @@
     [self presentViewController:ac animated:YES completion:nil];
 }
 
+- (void)autoChangeSwitchChanged:(UISwitch *)sender {
+    [TVDeviceProfile setAutoChangeAfterBackupEnabled:sender.isOn];
+    [self.tableView reloadRowsAtIndexPaths:@[[NSIndexPath indexPathForRow:1 inSection:1]]
+                          withRowAnimation:UITableViewRowAnimationNone];
+}
+
 - (void)performBackupWithName:(NSString *)name includeCaches:(BOOL)includeCaches {
     TVAppModel *target = self.selectedApp;
     if (!target) return;
 
-    [self setLoading:YES message:@"Đang tắt TikTok & sao lưu dữ liệu + Keychain..."];
+    BOOL autoChange = [TVDeviceProfile autoChangeAfterBackupEnabled];
+    NSString *loadingMsg = autoChange
+        ? @"Đang backup & tự động Change thiết bị mới..."
+        : @"Đang tắt TikTok & sao lưu dữ liệu + Keychain...";
+    [self setLoading:YES message:loadingMsg];
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         NSError *err = nil;
         TVBackupModel *created = [TVBackupController createBackupForApp:target
                                                             profileName:name
                                                           includeCaches:includeCaches
                                                                   error:&err];
+        TVDeviceProfile *nextDev = nil;
+        BOOL chgOk = NO;
+        NSError *chgErr = nil;
+        if (created && autoChange) {
+            NSString *prevMachine = created.deviceProfile.hardwareMachine ?: self.activeDeviceProfile.hardwareMachine;
+            nextDev = [TVBackupController generateUniqueDeviceAvoidingMachine:prevMachine];
+            if (nextDev) {
+                chgOk = [TVBackupController applyDeviceProfile:nextDev toApp:target error:&chgErr];
+            }
+        }
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (created && autoChange && chgOk) {
+                [UIPasteboard generalPasteboard].items = @[];
+            }
             [self setLoading:NO message:nil];
             if (created) {
                 [self reloadBackupsOnly];
@@ -253,6 +277,13 @@
                                  [created formattedSize],
                                  (long)created.appGroupCount,
                                  (long)created.keychainItemCount];
+                if (autoChange) {
+                    if (chgOk && nextDev) {
+                        msg = [msg stringByAppendingFormat:@"\n\n✅ Đã tự động Change thiết bị mới (không trùng) & xóa trắng TikTok/Safari/Keychain:\n%@", [nextDev shortSummary]];
+                    } else {
+                        msg = [msg stringByAppendingFormat:@"\n\n⚠️ Tự động Change lỗi: %@", chgErr.localizedDescription ?: @"Không thể đổi thiết bị"];
+                    }
+                }
                 [self showAlertTitle:@"Sao lưu thành công" message:msg];
             } else {
                 [self showAlertTitle:@"Sao lưu thất bại" message:err.localizedDescription ?: @"Lỗi không xác định."];
@@ -449,7 +480,7 @@
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     if (section == 0) return 1;
-    if (section == 1) return 6;
+    if (section == 1) return 7;
     return MAX(1, (NSInteger)self.backups.count);
 }
 
@@ -515,18 +546,36 @@
             cell.textLabel.text = @"+ Tạo bản Backup mới";
             cell.textLabel.textColor = [UIColor systemBlueColor];
         } else if (indexPath.row == 1) {
+            if (!self.autoChangeSwitch) {
+                self.autoChangeSwitch = [[UISwitch alloc] init];
+                [self.autoChangeSwitch addTarget:self action:@selector(autoChangeSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+            }
+            BOOL enabled = [TVDeviceProfile autoChangeAfterBackupEnabled];
+            self.autoChangeSwitch.on = enabled;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            cell.textLabel.text = @"Tự động Change sau Backup";
+            cell.detailTextLabel.text = enabled
+                ? @"BẬT: Xong tự đổi máy mới không trùng & xóa sạch"
+                : @"TẮT: Giữ nguyên thiết bị hiện tại";
+            if (@available(iOS 13.0, *)) {
+                cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+            } else {
+                cell.detailTextLabel.textColor = [UIColor grayColor];
+            }
+            cell.accessoryView = self.autoChangeSwitch;
+        } else if (indexPath.row == 2) {
             cell.textLabel.text = @"Change Device (Đổi dòng máy / IMEI / Sê-ri)";
             cell.textLabel.textColor = [UIColor systemPurpleColor];
             cell.detailTextLabel.text = self.activeDeviceProfile ? [self.activeDeviceProfile shortSummary] : @"Đang dùng thông số máy gốc";
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 2) {
+        } else if (indexPath.row == 3) {
             cell.textLabel.text = @"Quản lý Kênh TikTok (mail.tm)";
             cell.textLabel.textColor = [UIColor systemTealColor];
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-        } else if (indexPath.row == 3) {
+        } else if (indexPath.row == 4) {
             cell.textLabel.text = @"Mở TikTok";
             cell.textLabel.textColor = [UIColor systemGreenColor];
-        } else if (indexPath.row == 4) {
+        } else if (indexPath.row == 5) {
             cell.textLabel.text = @"Xóa Cookie & WebKit Safari";
             cell.textLabel.textColor = [UIColor systemOrangeColor];
         } else {
@@ -555,17 +604,17 @@
     cell.textLabel.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
 
     NSString *devDesc = b.deviceProfile ? [b.deviceProfile shortSummary] : @"Máy gốc";
-    NSString *sub = [NSString stringWithFormat:@"%@\n%@ • %@ • %ld Group • %ld Keychain",
+    NSString *sub = [NSString stringWithFormat:@"%@\nLưu: %@ • %@ • %ld Keychain\n%@",
                      devDesc,
                      [b formattedDate],
                      [b formattedSize],
-                     (long)b.appGroupCount,
-                     (long)b.keychainItemCount];
+                     (long)b.keychainItemCount,
+                     [b formattedRestoreSummary]];
     if (self.showAllBackups) {
         sub = [NSString stringWithFormat:@"%@ • %@", b.bundleIdentifier, sub];
     }
     cell.detailTextLabel.text = sub;
-    cell.detailTextLabel.numberOfLines = 2;
+    cell.detailTextLabel.numberOfLines = 3;
     if (@available(iOS 13.0, *)) {
         cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     } else {
@@ -582,13 +631,14 @@
         [self pickAppTapped];
     } else if (indexPath.section == 1) {
         if (indexPath.row == 0) [self createBackupTapped];
-        else if (indexPath.row == 1) [self openDeviceChangerTapped];
-        else if (indexPath.row == 2) {
+        else if (indexPath.row == 1) return;
+        else if (indexPath.row == 2) [self openDeviceChangerTapped];
+        else if (indexPath.row == 3) {
             TVChannelsViewController *vc = [[TVChannelsViewController alloc] init];
             [self.navigationController pushViewController:vc animated:YES];
         }
-        else if (indexPath.row == 3) [self launchSelectedAppTapped];
-        else if (indexPath.row == 4) [self clearSafariTapped];
+        else if (indexPath.row == 4) [self launchSelectedAppTapped];
+        else if (indexPath.row == 5) [self clearSafariTapped];
         else [self wipeSelectedAppTapped];
     } else if (indexPath.section == 2 && self.backups.count > 0) {
         [self presentBackupActionsForIndexPath:indexPath];
@@ -604,7 +654,7 @@
 - (void)presentBackupActionsForIndexPath:(NSIndexPath *)indexPath {
     TVBackupModel *backup = self.backups[indexPath.row];
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:backup.profileName
-                                                                   message:[NSString stringWithFormat:@"%@ (%@)", backup.bundleIdentifier, [backup formattedSize]]
+                                                                   message:[NSString stringWithFormat:@"%@ (%@)\n%@", backup.bundleIdentifier, [backup formattedSize], [backup formattedRestoreSummary]]
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     [sheet addAction:[UIAlertAction actionWithTitle:@"Khôi phục (Restore)" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         [self restoreBackup:backup];

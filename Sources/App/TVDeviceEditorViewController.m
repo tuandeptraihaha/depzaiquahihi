@@ -83,7 +83,7 @@
 }
 
 - (void)randomizeAll {
-    self.profile = [TVDeviceProfile randomProfileWithPreset:nil iosVersion:nil];
+    self.profile = [TVBackupController generateUniqueDeviceAvoidingMachine:self.profile.hardwareMachine];
     [self syncFields];
 }
 
